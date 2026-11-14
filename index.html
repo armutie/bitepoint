@@ -90,6 +90,24 @@
         v.autoplay = true
         var p = v.play()
         if (p && p.catch) p.catch(function () {})
+        // If the video finishes, or stalls part-way, before the circuit is up,
+        // it must not sit on a frame: it fades into the loading streaks, which
+        // run until src/main.ts brings the circuit in. Handled here, not in the
+        // game script, because that may still be starting up when it happens.
+        function toStreaks() {
+          if (window.__circuitUp || v.classList.contains('is-leaving')) return
+          var cv = document.getElementById('loading-streaks')
+          if (!cv || cv.classList.contains('is-shown') || !window.__startStreaks || !window.__startStreaks()) return
+          cv.classList.add('is-shown')
+          v.classList.add('is-gone')
+        }
+        v.addEventListener('ended', toStreaks)
+        var seen = -1, moved = Date.now()
+        var watch = setInterval(function () {
+          if (window.__circuitUp || !v.isConnected) { clearInterval(watch); return }
+          if (v.currentTime !== seen) { seen = v.currentTime; moved = Date.now() }
+          if (v.ended || (v.currentTime > 0 && Date.now() - moved > 1500)) { toStreaks(); clearInterval(watch) }
+        }, 200)
       })()
     </script>
     <!--
@@ -108,15 +126,20 @@
       }
       .loading-streaks.is-over { background: transparent; }
       .plays-opening .loading-streaks { display: none; }
+      .plays-opening .loading-streaks.is-shown { display: block; }
       .loading-streaks.is-gone { opacity: 0; }
     </style>
     <script>
       (function () {
         var cv = document.getElementById('loading-streaks')
-        if (document.documentElement.classList.contains('plays-opening')) { cv.remove(); return }
+        // With the opening video playing they wait: src/main.ts starts them
+        // only if the video finishes before the circuit is ready, so the
+        // screen never sits on the video's last frame.
+        if (document.documentElement.classList.contains('plays-opening')) { window.__startStreaks = start; return }
+        start()
+        function start() {
         var g = cv.getContext('2d')
-        if (!g) return
-        document.documentElement.classList.add('shows-loading')
+        if (!g) return false
         var calm = false
         try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches } catch (e) {}
         var W = 0, H = 0
@@ -221,6 +244,8 @@
           requestAnimationFrame(frame)
         }
         requestAnimationFrame(frame)
+        return true
+        }
       })()
     </script>
     <div id="app"></div>

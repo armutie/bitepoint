@@ -502,9 +502,17 @@ async function boot(): Promise<void> {
    * The opening video leaves: whipped away sideways with the live circuit
    * settling in beneath it, or simply faded when a session starts over it.
    */
+  /** The video ran out before the circuit, and index.html put the streaks up instead. */
+  const streaksAfterOpening = (): boolean => !!loadingStreaks?.classList.contains('is-shown')
   function finishOpening(swoosh: boolean): void {
     const video = openingVideo
     if (!video?.isConnected || video.classList.contains('is-leaving')) return
+    if (streaksAfterOpening() && loadingStreaks) {
+      // The video is already gone; the streaks fade off the circuit instead.
+      const streaks = loadingStreaks
+      streaks.classList.add('is-gone')
+      setTimeout(() => streaks.remove(), 1400)
+    }
     // A circuit chosen while it played loads now, behind the menu.
     if (swoosh) releaseQueued()
     else { firstBuild = false; queuedPreview = null }
@@ -1686,16 +1694,21 @@ async function boot(): Promise<void> {
     // is not playing (blocked, failed, stalled) gives way as soon as the
     // circuit is up.
     markOpeningSeen()
-    void openingVideo.play()?.catch(() => {})
+    // Not if it already finished while the game was starting: play() would
+    // start it over.
+    if (!openingVideo.ended) void openingVideo.play()?.catch(() => {})
     let lastTime = -1, lastMoved = performance.now()
     const passed = (): boolean => {
       const v = openingVideo
       if (v.currentTime !== lastTime) { lastTime = v.currentTime; lastMoved = performance.now() }
       const stuck = !v.ended && performance.now() - lastMoved > 1500
-      return v.currentTime >= OPENING_MIN_T || v.ended || !!v.error || stuck
+      return streaksAfterOpening() || v.currentTime >= OPENING_MIN_T || v.ended || !!v.error || stuck
     }
     void Promise.race([
-      until(() => track !== null).then(() => frames(6)).then(() => until(passed)),
+      until(() => track !== null).then(() => {
+        // Too late now for index.html to swap the video for the streaks.
+        ;(window as unknown as { __circuitUp?: boolean }).__circuitUp = true
+      }).then(() => frames(6)).then(() => until(passed)),
       new Promise((resolve) => setTimeout(resolve, 15_000)),
     ]).then(() => finishOpening(true))
   }
