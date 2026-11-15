@@ -85,8 +85,13 @@ export function kerbPoint(track: Track, i: number, begin: number, side: number, 
 }
 
 /** Static spatial buckets of the exact rendered top triangles. */
+/** One number per 4 m grid cell; circuits sit well inside +-200 km of the origin. */
+const cellKey = (ix: number, iy: number): number => (ix + 50_000) * 100_000 + (iy + 50_000)
+
 export class TrackSurface {
-  private readonly cells = new Map<string, [SurfacePoint, SurfacePoint, SurfacePoint][]>()
+  // Keyed by a number, not a string: heightAt runs hundreds of times a frame,
+  // and a string key per call is garbage the browser must stop to collect.
+  private readonly cells = new Map<number, [SurfacePoint, SurfacePoint, SurfacePoint][]>()
   constructor(track: Track, deferred = false) {
     if (!deferred) finishBuild(this.populate(track))
   }
@@ -101,7 +106,7 @@ export class TrackSurface {
       const triangle: [SurfacePoint, SurfacePoint, SurfacePoint] = [a,b,c]
       for (let x = Math.floor(Math.min(a.x,b.x,c.x)/4); x <= Math.floor(Math.max(a.x,b.x,c.x)/4); x++) {
         for (let y = Math.floor(Math.min(a.y,b.y,c.y)/4); y <= Math.floor(Math.max(a.y,b.y,c.y)/4); y++) {
-          const key = x + ',' + y, cell = this.cells.get(key) ?? []
+          const key = cellKey(x, y), cell = this.cells.get(key) ?? []
           cell.push(triangle); this.cells.set(key,cell)
         }
       }
@@ -124,9 +129,11 @@ export class TrackSurface {
   }
   heightAt(x: number, y: number): number {
     let height = 0
-    const cell = this.cells.get(Math.floor(x/4)+','+Math.floor(y/4))
+    const cell = this.cells.get(cellKey(Math.floor(x/4), Math.floor(y/4)))
     if (!cell) return height
-    for (const [a,b,c] of cell) {
+    // Indexed, not destructured: array destructuring walks an iterator per triangle.
+    for (let i = 0; i < cell.length; i++) {
+      const t = cell[i]!, a = t[0], b = t[1], c = t[2]
       const bx=b.x-a.x, by=b.y-a.y, cx=c.x-a.x, cy=c.y-a.y
       const det=bx*cy-by*cx
       if (Math.abs(det)<1e-10) continue

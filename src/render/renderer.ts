@@ -555,6 +555,9 @@ export class Renderer {
     }
     this.playerCar = buildCar(params, SKINS.player)
     this.scene.add(this.playerCar.root)
+    // A new session: the resolution may settle again (and step back up if
+    // the last one ran comfortably), here, before anyone is watching.
+    if (!this.performanceMode) { const ratio = this.adaptive.rearm(); if (ratio !== null) { this.pixelRatio = ratio; this.resize() } }
     if (withGhost) {
       this.ghostCar = buildCar(params, SKINS.ghost, { ghost: true, detail: 'field' })
       this.scene.add(this.ghostCar.root)
@@ -735,7 +738,9 @@ export class Renderer {
       car.root.visible = s !== undefined
       if (!s) continue
       placeCar(car, s)
-      this.animateSuspension(car, s, dtWall)
+      // Opponents sample the road more lightly than the player's car: a
+      // dozen cars each sampling 36 points a frame was a real cost.
+      this.animateSuspension(car, s, dtWall, true)
       car.updateCockpitSteering(Math.hypot(s.vx, s.vy), dtWall)
       this.rollWheels(car, s.vx, s.wheelVr, params.wheelRadius, dtWall)
     }
@@ -746,7 +751,7 @@ export class Renderer {
       this.ghostCar.root.visible = this.wantGhost && ghost !== null
       if (ghost) {
         placeCar(this.ghostCar, ghost)
-        this.animateSuspension(this.ghostCar, ghost, dtWall)
+        this.animateSuspension(this.ghostCar, ghost, dtWall, true)
         this.ghostCar.updateCockpitSteering(Math.hypot(ghost.vx, ghost.vy), dtWall)
         // Fade the ghost as the gap closes: at under ~0.05 s you are driving
         // inside it, and a solid car there is a windscreen sticker. The gap is
@@ -992,8 +997,8 @@ export class Renderer {
   }
 
   /** Independent tyre contact and damped body movement for every car. */
-  private animateSuspension(model: CarModel, s: CarState, dt: number): void {
-    if (this.trackSurface) this.contactSuspension.update(model, s, this.trackSurface, dt)
+  private animateSuspension(model: CarModel, s: CarState, dt: number, light = false): void {
+    if (this.trackSurface) this.contactSuspension.update(model, s, this.trackSurface, dt, undefined, light)
     else model.updateSuspension()
   }
 
