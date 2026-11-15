@@ -132,14 +132,18 @@
     <script>
       (function () {
         var cv = document.getElementById('loading-streaks')
+        var started = false
         // With the opening video playing they wait: src/main.ts starts them
         // only if the video finishes before the circuit is ready, so the
         // screen never sits on the video's last frame.
         if (document.documentElement.classList.contains('plays-opening')) { window.__startStreaks = start; return }
         start()
         function start() {
+        if (started || !cv.isConnected) return false
         var g = cv.getContext('2d')
         if (!g) return false
+        started = true
+        document.documentElement.classList.add('shows-loading')
         var calm = false
         try { calm = matchMedia('(prefers-reduced-motion: reduce)').matches } catch (e) {}
         var W = 0, H = 0

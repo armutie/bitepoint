@@ -512,6 +512,11 @@ async function boot(): Promise<void> {
       const streaks = loadingStreaks
       streaks.classList.add('is-gone')
       setTimeout(() => streaks.remove(), 1400)
+      document.documentElement.classList.remove('shows-loading')
+    } else {
+      // Never needed: gone now, before the video's class comes off and lets
+      // the (opaque) streaks layer show over the circuit.
+      loadingStreaks?.remove()
     }
     // A circuit chosen while it played loads now, behind the menu.
     if (swoosh) releaseQueued()
@@ -1662,6 +1667,9 @@ async function boot(): Promise<void> {
   if (!openingWanted) {
     openingVideo?.remove()
     document.documentElement.classList.remove('plays-opening')
+    // index.html held the streaks back for the video; with no video after
+    // all, they run now, as on any load without it.
+    ;(window as unknown as { __startStreaks?: () => boolean }).__startStreaks?.()
   }
   // Silverstone first, every time (see `firstBuild`); the saved circuit after.
   const firstCircuit = RELEASED_TRACKS.includes(OPENING_TRACK)
