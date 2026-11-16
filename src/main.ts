@@ -1215,8 +1215,14 @@ async function boot(): Promise<void> {
   const fpsProbe = SHOW_FPS_OVERLAY ? buildFpsOverlay(stage) : null
   const fixedUpdate = (): void => {
       if (!running || !sim || !track) return
-      prevState = { ...sim.car.s }
-      if (race) opponentPrev = race.race.sims.map((car) => ({ ...car.car.s }))
+      // Copied into the same objects every tick, not fresh ones: sixty a
+      // second per car was steady garbage for the collector.
+      prevState = Object.assign(prevState ?? ({} as CarState), sim.car.s)
+      if (race) {
+        const sims = race.race.sims
+        opponentPrev.length = sims.length
+        for (let i = 0; i < sims.length; i++) opponentPrev[i] = Object.assign(opponentPrev[i] ?? ({} as CarState), sims[i]!.car.s)
+      }
 
       // Watching: the reference driver has the controls, and the loop below is
       // otherwise untouched — same physics, same timing, same recording. Called
@@ -1303,7 +1309,7 @@ async function boot(): Promise<void> {
         ghostPrev = { ...ghost.car.s }
       }
       if (ghost && !ghost.finished) {
-        ghostPrev = { ...ghost.car.s }
+        ghostPrev = Object.assign(ghostPrev ?? ({} as CarState), ghost.car.s)
         if (ghost instanceof GhostPath && ghostRecord?.pathStartTime !== undefined) {
           ghost.seekTime(sim.currentLapTime)
         } else ghost.step()
@@ -1355,7 +1361,7 @@ async function boot(): Promise<void> {
         // Keep the picture on the stopped physics pose. Manual pause also
         // holds the loop's fractional time; other frozen screens do not need
         // to interpolate the last two car states.
-        const drawn = paused ? sim.car.s : interpolate(prevState, sim.car.s, alpha)
+        const drawn = paused ? sim.car.s : interpolate(prevState, sim.car.s, alpha, drawnPlayer)
         const p = params(current)
         // Where the car sits relative to the painted edge, so the camera can
         // rumble on the kerbs and shake on the grass.
@@ -1364,23 +1370,30 @@ async function boot(): Promise<void> {
         const ghostDrawn =
           ghost && !ghost.finished
             ? ghostPrev && !paused
-              ? interpolate(ghostPrev, ghost.car.s, alpha)
+              ? interpolate(ghostPrev, ghost.car.s, alpha, drawnGhost)
               : ghost.car.s
             : null
         // Nearby cars must use the camera's interpolated timeline too; raw
         // physics positions jump against the smooth camera and appear blurry.
-        const proximityRivals: ProximityRival[] = []
+        // All of it reused frame to frame: this runs every frame, and fresh
+        // states, arrays and marker records for the whole field added up to
+        // the garbage whose collection showed as a dropped frame.
+        const proximityRivals = drawnRivals
+        proximityRivals.length = 0
         if (race) {
-          const states = race.race.sims.map((car, i) => !paused && opponentPrev[i]
-            ? interpolate(opponentPrev[i]!, car.car.s, alpha) : car.car.s)
-          renderer.setOpponentStates(
-            states.filter((_, i) => i !== race!.playerSlot) as CarState[],
-          )
-          for (let i = 0; i < states.length; i++) {
-            if (i !== race.playerSlot) proximityRivals.push({
-              slot: i, state: states[i]!, params: race.race.sims[i]!.car.p,
-            })
+          const sims = race.race.sims
+          drawnOthers.length = 0
+          for (let i = 0; i < sims.length; i++) {
+            if (i === race.playerSlot) continue
+            const car = sims[i]!
+            const state = !paused && opponentPrev[i]
+              ? interpolate(opponentPrev[i]!, car.car.s, alpha, drawnOpponent(i)) : car.car.s
+            drawnOthers.push(state)
+            const rival = rivalSlot(i)
+            rival.slot = i; rival.state = state; rival.params = car.car.p
+            proximityRivals.push(rival)
           }
+          renderer.setOpponentStates(drawnOthers)
         }
         renderer.rig.lookBack = input.lookBack
         renderer.render(
@@ -1759,18 +1772,33 @@ const afterPresent = (): Promise<void> =>
     }
   })
 
-/** Position and heading between two physics states, for smooth drawing. */
-function interpolate(a: CarState, b: CarState, alpha: number): CarState {
+/**
+ * Position and heading between two physics states, for smooth drawing —
+ * written into `out`, which is reused every frame rather than a new state.
+ * Nothing holds a drawn state past the frame that drew it.
+ */
+function interpolate(a: CarState, b: CarState, alpha: number, out: CarState): CarState {
   const t = Math.min(Math.max(alpha, 0), 1)
-  return {
-    ...b,
-    x: a.x + (b.x - a.x) * t,
-    y: a.y + (b.y - a.y) * t,
-    // Lerping raw yaw would spin the car the long way round at the ±pi seam.
-    yaw: a.yaw + wrapAngle(b.yaw - a.yaw) * t,
-    steer: a.steer + (b.steer - a.steer) * t,
-  }
+  Object.assign(out, b)
+  out.x = a.x + (b.x - a.x) * t
+  out.y = a.y + (b.y - a.y) * t
+  // Lerping raw yaw would spin the car the long way round at the ±pi seam.
+  out.yaw = a.yaw + wrapAngle(b.yaw - a.yaw) * t
+  out.steer = a.steer + (b.steer - a.steer) * t
+  return out
 }
+
+// The drawn (interpolated) states and the rival records, one set kept for
+// the whole session: see the frame code that fills them.
+const drawnPlayer = {} as CarState
+const drawnGhost = {} as CarState
+const drawnOpponents: CarState[] = []
+const drawnOpponent = (i: number): CarState => (drawnOpponents[i] ??= {} as CarState)
+const drawnOthers: CarState[] = []
+const drawnRivals: ProximityRival[] = []
+const rivalRecords: ProximityRival[] = []
+const rivalSlot = (i: number): ProximityRival =>
+  (rivalRecords[i] ??= { slot: i, state: drawnPlayer, params: undefined as unknown as ProximityRival['params'] })
 
 /** localStorage, or null where reading it throws (some private modes). */
 function safeLocalStorage(): Storage | null {

@@ -730,6 +730,10 @@ export class Hud {
     this.map.replaceChildren(this.hudMap.root)
   }
 
+  private barThrottle = NaN
+  private barBrake = NaN
+  private barSteer = NaN
+
   update(s: HudState): void {
     this.proximity.update(s.proximity ?? [])
     this.updateRace(s.race)
@@ -858,9 +862,23 @@ export class Hud {
     this.lapWasInvalid = lapInvalid
     // Transforms, not height/left: these three move every frame, and a
     // transform is compositor-only where a geometry write forces layout.
-    this.throttleBar.style.transform = `scaleY(${s.throttle})`
-    this.brakeBar.style.transform = `scaleY(${s.brake})`
-    this.steerRail.style.transform = `translateX(${(0.5 - s.steer * 0.5) * 100}%)`
+    // Written only when they move, to the nearest thousandth: on a held pedal
+    // or a straight wheel that is most frames, and each write is a new string
+    // and a style recalculation.
+    const throttle = Math.round(s.throttle * 1000), brake = Math.round(s.brake * 1000)
+    const steer = Math.round(s.steer * 1000)
+    if (throttle !== this.barThrottle) {
+      this.barThrottle = throttle
+      this.throttleBar.style.transform = `scaleY(${throttle / 1000})`
+    }
+    if (brake !== this.barBrake) {
+      this.barBrake = brake
+      this.brakeBar.style.transform = `scaleY(${brake / 1000})`
+    }
+    if (steer !== this.barSteer) {
+      this.barSteer = steer
+      this.steerRail.style.transform = `translateX(${(0.5 - steer / 2000) * 100}%)`
+    }
 
     setText(this.camera, s.cameraLabel)
     setText(this.inputChip, s.inputLabel)

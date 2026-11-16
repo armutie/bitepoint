@@ -955,7 +955,114 @@ export class Renderer {
   }
 
   /** Compile new car/scenery materials during session setup, before driving. */
-  async prepare(): Promise<void> { await this.renderer.compileAsync(this.scene,this.rig.camera) }
+  /** The shadow material every instanced, uncut caster shares: see prepare. */
+  private readonly instancedShadowMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })
+
+  /**
+   * Compile every shader the session can need before it starts. compileAsync
+   * only reaches visible objects, and the ghost (hidden until a replay runs)
+   * and anything else hidden at this moment were being compiled mid-lap
+   * instead: a 100 ms freeze as the ghost appeared at the line. So everything
+   * is shown for the compile and put back as it was.
+   *
+   * compileAsync does not reach the shadow pass either: each object's shadow
+   * shader compiled the first time it came inside the sun's shadow box, a
+   * few hundred metres into the lap. So one whole frame is drawn as well —
+   * shadows and post-processing included, nothing hidden and nothing culled
+   * — on the loading screen, where a slow frame costs nothing.
+   */
+  async prepare(): Promise<void> {
+    const hidden: THREE.Object3D[] = []
+    const culled: THREE.Object3D[] = []
+    this.scene.traverse((o) => {
+      if (!o.visible) { hidden.push(o); o.visible = true }
+      if (o.frustumCulled) { culled.push(o); o.frustumCulled = false }
+      // Instanced casters get a shadow material of their own. Sharing three's
+      // one default with the ordinary meshes made it re-pick its shader every
+      // time the shadow pass went from a tree to a car part and back — a
+      // couple of dozen times a frame, each building a fresh parameter set and
+      // key string: about 40 KB of garbage a frame, collected in one 60 ms
+      // pause every half-minute. Cut-out foliage already has its own.
+      if (o instanceof THREE.InstancedMesh && o.castShadow && !o.customDepthMaterial) {
+        const m = Array.isArray(o.material) ? o.material[0] : o.material
+        if (!(m && m.alphaTest > 0)) o.customDepthMaterial = this.instancedShadowMaterial
+      }
+    })
+    const shadowVariants = this.shadowVariantCasters()
+    // Twice: as drawn straight to the screen (no post-processing), and as
+    // drawn into the post-processing buffer, which is how a normal frame is
+    // drawn and asks for different shaders — linear output, no tone mapping.
+    // Compiling only the first had most of the scene compiling again on the
+    // road. The target is read when the compile is queued, so it is put back
+    // straight away rather than held across the wait.
+    const offscreen = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType })
+    try {
+      const toScreen = this.renderer.compileAsync(this.scene, this.rig.camera)
+      const previous = this.renderer.getRenderTarget()
+      this.renderer.setRenderTarget(offscreen)
+      let toBuffer: Promise<unknown>
+      try { toBuffer = this.renderer.compileAsync(this.scene, this.rig.camera) }
+      finally { this.renderer.setRenderTarget(previous) }
+      await Promise.all([toScreen, toBuffer])
+      this.post.render(0)
+    } finally {
+      for (const o of hidden) o.visible = false
+      for (const o of culled) o.frustumCulled = true
+      shadowVariants.dispose()
+      offscreen.dispose()
+    }
+  }
+
+  /**
+   * Casters that walk three.js's one shared shadow material through every
+   * shader it can be asked for.
+   *
+   * Every caster without an alpha cut-out is drawn into the shadow map with
+   * that one material, and three only re-picks its shader when the caster
+   * switches between an instanced mesh (the trees) and an ordinary one —
+   * taking whatever texture and face side that caster has at that moment. So
+   * which variants a lap needs depends on the order things enter the sun's
+   * shadow box, and a new pairing a few hundred metres in compiled one mid-
+   * drive: the 35-100 ms hitches at the same places every lap. Each variant
+   * here follows a caster of the other kind, which forces the re-pick.
+   *
+   * Centimetre boxes under the car, there for the one warm-up frame drawn on
+   * the loading screen. (Not on a layer of their own: three tests shadow
+   * casters against the main camera's layers, not the shadow camera's.)
+   */
+  private shadowVariantCasters(): { dispose(): void } {
+    const group = new THREE.Group()
+    const geometry = new THREE.BoxGeometry(0.01, 0.01, 0.01)
+    const texture = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
+    texture.needsUpdate = true
+    const materials: THREE.Material[] = []
+    const caster = (instanced: boolean, map: boolean, side: THREE.Side): void => {
+      const material = new THREE.MeshBasicMaterial({ map: map ? texture : null, side })
+      materials.push(material)
+      const mesh = instanced ? new THREE.InstancedMesh(geometry, material, 1) : new THREE.Mesh(geometry, material)
+      mesh.castShadow = true
+      mesh.frustumCulled = false
+      group.add(mesh)
+    }
+    for (const side of [THREE.FrontSide, THREE.DoubleSide, THREE.BackSide] as const) {
+      for (const instanced of [false, true]) {
+        for (const map of [false, true]) {
+          caster(!instanced, false, THREE.FrontSide)
+          caster(instanced, map, side)
+        }
+      }
+    }
+    group.position.copy(this.sun.target.position)
+    this.scene.add(group)
+    return {
+      dispose: () => {
+        this.scene.remove(group)
+        geometry.dispose()
+        texture.dispose()
+        for (const m of materials) m.dispose()
+      },
+    }
+  }
 
   setCameraMode(mode: CameraMode): void {
     this.rig.mode = mode
@@ -1065,6 +1172,7 @@ export class Renderer {
     ;(this.sky.material as THREE.Material).dispose()
     this.environment.dispose()
     this.post.dispose()
+    this.instancedShadowMaterial.dispose()
     this.renderer.dispose()
   }
 }

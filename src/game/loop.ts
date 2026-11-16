@@ -32,12 +32,17 @@ export class GameLoop {
     if (this.running) return
     this.running = true
     this.lastTime = performance.now() / 1000
-    const frame = (): void => {
+    const frame = (stamp: number): void => {
       if (!this.running) return
-      const now = performance.now() / 1000
+      // The frame's own timestamp, not the clock when this callback happened
+      // to run. Those land a millisecond or two either side of the vsync, and
+      // that jitter decided whether a frame took one physics step or none or
+      // two: the car drawn a step behind, then a step ahead — judder at a
+      // steady 60 fps. The stamp is the same for everything in the frame.
+      const now = stamp / 1000
       // Clamping is what stops a backgrounded tab from returning with 40 s of
       // debt and locking the page up trying to catch up.
-      const dtWall = Math.min(now - this.lastTime, MAX_FRAME)
+      const dtWall = Math.min(Math.max(now - this.lastTime, 0), MAX_FRAME)
       this.lastTime = now
       if (!this.simulationPaused) this.advance(dtWall)
 
