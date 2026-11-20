@@ -377,7 +377,12 @@ function buildCarModel(p: CarParams, skin: CarSkin, opts: { ghost?: boolean; det
     if(!displayCanvas||!displayTexture)return
     displayAge+=dt;const kmh=Math.round(Math.abs(speed)*3.6)
     if(displayAge<0.12||kmh===displaySpeed)return
-    displayAge=0;displaySpeed=kmh;const c=displayCanvas.getContext('2d')!
+    displayAge=0;displaySpeed=kmh
+    // Drawn on the CPU (willReadFrequently). Chrome otherwise draws a canvas
+    // on the graphics chip, and copying that into WebGL makes the chip stop
+    // and hand the picture over: ~5 ms, every eighth frame, and often a
+    // missed refresh. From a CPU canvas the copy is a plain 128 KB upload.
+    const c=displayCanvas.getContext('2d',{willReadFrequently:true})!
     c.fillStyle='#142527';c.fillRect(0,0,256,128)
     c.fillStyle='#9bbcad';c.font='600 18px sans-serif';c.textAlign='center';c.fillText('BITE POINT',128,23)
     c.fillStyle='#e4efda';c.font='700 56px monospace';c.fillText(String(kmh).padStart(3,'0'),113,81)

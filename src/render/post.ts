@@ -2,16 +2,38 @@
 import * as THREE from 'three'
 import { TvSignal } from './tvSignal'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 
 const BLOOM_STRENGTH = 0.24
 
+/**
+ * Three's bloom, minus its last step. It ends by blending the glow over the
+ * whole frame, a full-resolution pass of its own; the composite below adds
+ * the glow as it reads the frame instead, which looks the same and saves
+ * reading and writing every pixel once more.
+ */
+class GlowPass extends UnrealBloomPass {
+  constructor(resolution: THREE.Vector2, strength: number, radius: number, threshold: number) {
+    super(resolution, strength, radius, threshold)
+    // The parent's last draw is the blend; the quad it draws with skips it.
+    const quad = (this as unknown as { _fsQuad: { material: THREE.Material | null; render(r: THREE.WebGLRenderer): void } })._fsQuad
+    const draw = quad.render.bind(quad)
+    quad.render = (r) => { if (quad.material !== this.blendMaterial) draw(r) }
+  }
+
+  /** The finished glow, at half resolution. */
+  get texture(): THREE.Texture {
+    return this.renderTargetsHorizontal[0]!.texture
+  }
+}
+
 const CompositeShader = {
   uniforms: {
     tDiffuse: { value: null },
+    /** The bloom, added here rather than blended over the frame in a pass of its own. */
+    tBloom: { value: null },
     uSpeed: { value: 0 },
     uSunScreen: { value: new THREE.Vector3(0.5, 0.5, 0) },
     /** 1 = clean render: no blur, CA, halation, grain or vignette. */
@@ -34,6 +56,7 @@ const CompositeShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
+    uniform sampler2D tBloom;
     uniform float uSpeed;
     uniform vec3 uSunScreen;
     uniform float uFlat;
@@ -64,6 +87,13 @@ const CompositeShader = {
       );
     }
 
+    // The frame as the bloom pass used to leave it: the render with the glow
+    // added on top, scaled by its alpha as that pass's additive blend did.
+    vec4 frame(vec2 uv) {
+      vec4 glow = texture2D(tBloom, uv);
+      return texture2D(tDiffuse, uv) + vec4(glow.rgb * glow.a, 0.0);
+    }
+
     void main() {
       vec2 centre = vec2(0.5, 0.46); // where the road vanishes
       vec2 toC = vUv - centre;
@@ -85,19 +115,19 @@ const CompositeShader = {
       vec2 signalUv = vUv + vec2((rowJitter + trackingTear + lineWobble * live) / uResolution.x, 0.0);
       // Three colour samples, rather than eighteen repeated taps across the whole image.
       vec2 colourOffset = normalize(toC + 1e-6) * ca;
-      vec3 col = vec3(texture2D(tDiffuse, signalUv + colourOffset).r,
-                      texture2D(tDiffuse, signalUv).g,
-                      texture2D(tDiffuse, signalUv - colourOffset).b);
+      vec3 col = vec3(frame(signalUv + colourOffset).r,
+                      frame(signalUv).g,
+                      frame(signalUv - colourOffset).b);
       // Only the outer image at speed needs motion smear. Preserve the sharp driving corridor.
       if (spread > 0.00002) {
-        vec3 middle = texture2D(tDiffuse, signalUv - toC * spread * 0.5).rgb;
-        vec3 trailing = texture2D(tDiffuse, signalUv - toC * spread).rgb;
+        vec3 middle = frame(signalUv - toC * spread * 0.5).rgb;
+        vec3 trailing = frame(signalUv - toC * spread).rgb;
         col = col * 0.5 + middle * 0.3 + trailing * 0.2;
       }
       // Analogue colour bandwidth is lower than luminance bandwidth. Keep the
       // road edges clear while colour spreads slightly sideways, like broadcast video.
-      vec3 leftSignal = texture2D(tDiffuse, signalUv - vec2(1.4 / uResolution.x, 0.0)).rgb;
-      vec3 rightSignal = texture2D(tDiffuse, signalUv + vec2(2.2 / uResolution.x, 0.0)).rgb;
+      vec3 leftSignal = frame(signalUv - vec2(1.4 / uResolution.x, 0.0)).rgb;
+      vec3 rightSignal = frame(signalUv + vec2(2.2 / uResolution.x, 0.0)).rgb;
       vec3 softColour = col * 0.50 + leftSignal * 0.22 + rightSignal * 0.28;
       float sharpY = dot(col, vec3(0.299, 0.587, 0.114));
       float softY = dot(softColour, vec3(0.299, 0.587, 0.114));
@@ -144,9 +174,9 @@ const CompositeShader = {
       // projecting a flare through buildings or opaque cloud.
       if (uSunScreen.z > 0.002) {
       vec2 sunUV = clamp(uSunScreen.xy, vec2(0.002), vec2(0.998));
-      vec3 source = texture2D(tDiffuse, sunUV).rgb;
-      source = max(source, texture2D(tDiffuse, clamp(sunUV + vec2(0.009, 0.004), 0.002, 0.998)).rgb);
-      source = max(source, texture2D(tDiffuse, clamp(sunUV - vec2(0.007, 0.005), 0.002, 0.998)).rgb);
+      vec3 source = frame(sunUV).rgb;
+      source = max(source, frame(clamp(sunUV + vec2(0.009, 0.004), 0.002, 0.998)).rgb);
+      source = max(source, frame(clamp(sunUV - vec2(0.007, 0.005), 0.002, 0.998)).rgb);
       float sourceLum = dot(source, vec3(0.299, 0.587, 0.114));
       float glowVisible = smoothstep(0.42, 1.35, sourceLum) * uSunScreen.z * live;
       float aspect = uResolution.x / uResolution.y;
@@ -178,6 +208,9 @@ const CompositeShader = {
       col += (hash12(px + uFrame) - 0.5) / 255.0;
 
       gl_FragColor = vec4(col, 1.0);
+      // Tone mapping and sRGB, which a separate output pass used to do.
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
 }
@@ -187,7 +220,7 @@ export class PostPipeline {
   private scene: THREE.Scene
   private readonly composer: EffectComposer
   private readonly renderPass: RenderPass
-  private readonly bloom: UnrealBloomPass
+  private readonly bloom: GlowPass
   private readonly composite: ShaderPass
   private readonly sunDirection = new THREE.Vector3()
   private readonly projectedSun = new THREE.Vector3()
@@ -207,7 +240,7 @@ export class PostPipeline {
     this.renderPass = new RenderPass(scene, camera)
     // Threshold high enough that only sky, white kerb paint and the gantry
     // glow; a wide radius so it is a soft halo rather than a hard rim.
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM_STRENGTH, 0.82, 1.05)
+    this.bloom = new GlowPass(new THREE.Vector2(1, 1), BLOOM_STRENGTH, 0.82, 1.05)
     // Halation, the proper way: the wider the mip, the warmer it runs, so a
     // highlight's tight core stays white while its spread goes amber.
     this.bloom.bloomTintColors = [
@@ -218,12 +251,12 @@ export class PostPipeline {
       new THREE.Vector3(1.0, 0.83, 0.66),
     ]
     this.composite = new ShaderPass(CompositeShader)
+    ;(this.composite.uniforms['tBloom'] as { value: THREE.Texture }).value = this.bloom.texture
     this.composer.addPass(this.renderPass)
     this.composer.addPass(this.bloom)
+    // Last, so it draws to the screen: the composer works in linear space,
+    // and the composite ends with the tone mapping and sRGB conversion.
     this.composer.addPass(this.composite)
-    // The composer renders in linear space; without this final conversion to
-    // sRGB the whole frame comes out dark and washed.
-    this.composer.addPass(new OutputPass())
   }
 
   setSunDirection(direction: THREE.Vector3): void {
