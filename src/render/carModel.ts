@@ -939,6 +939,18 @@ function buildCarModel(p: CarParams, skin: CarSkin, opts: { ghost?: boolean; det
 
   updateSuspension()
 
+  // See-through and two-sided (the tyre scuffs, and every two-sided part of
+  // the ghost): three.js draws those in two passes, back faces then front,
+  // and marks the material changed before each, so every frame it rebuilt
+  // the shader setup twice per material: kilobytes of garbage a frame for a
+  // painted patch. One pass draws both faces the same.
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh
+    for (const m of Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []) {
+      if (m.transparent && m.side === THREE.DoubleSide) m.forceSinglePass = true
+    }
+  })
+
   return {
     root,
     frontWheels,

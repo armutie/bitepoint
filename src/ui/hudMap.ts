@@ -113,23 +113,41 @@ export function buildHudMap(track: Track): HudMap {
   car.setAttribute('class', 'hud-map-car')
   flip.append(ghost, car)
 
+  // Dots move only in steps of a fraction of a screen pixel (the map is a
+  // couple of hundred pixels across), and an attribute is written only when
+  // its value changes: every write is a new string and a repaint of the map.
+  const step = span / 800
+  const snap = (v: number): number => Math.round(v / step) * step
+  const put = (node: Element, name: string, value: number | string): void => {
+    const text = String(value)
+    if (node.getAttribute(name) !== text) node.setAttribute(name, text)
+  }
+  const show = (node: SVGElement, shown: boolean): void => {
+    const value = shown ? '' : 'none'
+    if (node.style.display !== value) node.style.display = value
+  }
+  const placed = new WeakMap<Element, { x: number; y: number }>()
+  const move = (node: Element, x: number, y: number): void => {
+    const sx = snap(x), sy = snap(y)
+    const last = placed.get(node)
+    if (last && last.x === sx && last.y === sy) return
+    if (last) { last.x = sx; last.y = sy } else placed.set(node, { x: sx, y: sy })
+    node.setAttribute('cx', String(sx))
+    node.setAttribute('cy', String(sy))
+  }
+  const sectorNames = ['1', '2', '3']
+
   return {
     root: svg,
     setCar(x, y, sector) {
-      car.setAttribute('cx', String(x))
-      car.setAttribute('cy', String(y))
+      move(car, x, y)
       // Tinted by the sector you are in, exactly as pygame does, so the map and
       // the pills above it are saying the same thing in the same colours.
-      car.setAttribute('data-sector', String((sector % 3) + 1))
+      put(car, 'data-sector', sectorNames[sector % 3]!)
     },
     setGhost(x, y) {
-      if (y === null) {
-        ghost.style.display = 'none'
-        return
-      }
-      ghost.style.display = ''
-      ghost.setAttribute('cx', String(x))
-      ghost.setAttribute('cy', String(y))
+      show(ghost, y !== null)
+      if (y !== null) move(ghost, x, y)
     },
     setOpponents(points) {
       while (rivals.length < points.length) {
@@ -142,16 +160,12 @@ export function buildHudMap(track: Track): HudMap {
       for (let i = 0; i < rivals.length; i++) {
         const dot = rivals[i]!
         const p = points[i]
-        if (!p) {
-          dot.style.display = 'none'
-          continue
-        }
-        dot.style.display = ''
-        dot.setAttribute('cx', String(p.x))
-        dot.setAttribute('cy', String(p.y))
+        show(dot, p !== undefined)
+        if (!p) continue
+        move(dot, p.x, p.y)
         // The leader is worth telling apart at a glance; everyone else is
         // traffic until you are next to them.
-        dot.setAttribute('data-leader', p.leader ? '1' : '0')
+        put(dot, 'data-leader', p.leader ? '1' : '0')
       }
     },
   }

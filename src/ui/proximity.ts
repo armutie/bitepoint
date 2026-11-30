@@ -68,6 +68,7 @@ export function proximityMarkers(
 export class Proximity {
   readonly root = document.createElement('div')
   private readonly markers = new Map<number, HTMLElement>()
+  private readonly placed = new WeakMap<HTMLElement, { bearing: number; inset: number }>()
 
   constructor() {
     this.root.className = 'hud-proximity'
@@ -89,10 +90,17 @@ export class Proximity {
       const stack = occupied.filter((angle) => Math.cos(angle - marker.bearing) > 0.98).length
       occupied.push(marker.bearing)
       const inset = Math.min(stack, 3) * 22
-      const x = Math.sin(marker.bearing), y = -Math.cos(marker.bearing)
-      node.style.left = `calc(50% + ${x * 50}% - ${x * inset}px)`
-      node.style.top = `calc(50% + ${y * 50}% - ${y * inset}px)`
-      node.style.transform = `translate(-50%, -50%) rotate(${marker.bearing - Math.PI}rad)`
+      // Restyled only when the mark visibly moves: three new style strings,
+      // and the layout they force, per car per frame otherwise.
+      const bearing = Math.round(marker.bearing / 0.002) * 0.002
+      const last = this.placed.get(node)
+      if (!last || last.bearing !== bearing || last.inset !== inset) {
+        this.placed.set(node, { bearing, inset })
+        const x = Math.sin(bearing), y = -Math.cos(bearing)
+        node.style.left = `calc(50% + ${x * 50}% - ${x * inset}px)`
+        node.style.top = `calc(50% + ${y * 50}% - ${y * inset}px)`
+        node.style.transform = `translate(-50%, -50%) rotate(${bearing - Math.PI}rad)`
+      }
       node.classList.toggle('is-alongside', marker.alongside)
       node.classList.remove('is-hidden')
     }

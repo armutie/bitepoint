@@ -730,6 +730,11 @@ export class Hud {
     this.map.replaceChildren(this.hudMap.root)
   }
 
+  /** The settings the corner chips last showed; they redraw only on a change. */
+  private readonly chipState = { viewport: '', input: '', camera: '', ghost: false, easy: false, tc: -1, abs: false }
+  private tcBiteShown = NaN
+  private lastLapShown: number | null | undefined = undefined
+  private bestLapShown: number | null | undefined = undefined
   private barThrottle = NaN
   private barBrake = NaN
   private barSteer = NaN
@@ -764,10 +769,11 @@ export class Hud {
     // Opacity rather than on/off, so a light brush of TC looks like a light
     // brush. Floored well above zero once it bites at all, or the first hint of
     // intervention is invisible on a bright track.
-    this.tcLamp.style.setProperty(
-      '--bite',
-      s.tcBite > 0 ? String(Math.min(0.35 + s.tcBite * 4, 1)) : '0',
-    )
+    const bite = s.tcBite > 0 ? Math.round(Math.min(0.35 + s.tcBite * 4, 1) * 100) / 100 : 0
+    if (bite !== this.tcBiteShown) {
+      this.tcBiteShown = bite
+      this.tcLamp.style.setProperty('--bite', String(bite))
+    }
 
     // Shift lights: nothing at all until the engine is worth watching, then the
     // strip fills across and every light goes red together at the limit.
@@ -794,9 +800,16 @@ export class Hud {
     }
     this.setCurrentLapTime(s.currentLap, s.timingArmed)
     this.current.classList.toggle('is-void', !s.race && !s.lapValid && s.timingArmed)
-    setText(this.last, formatTime(s.lastLap))
-    setText(this.raceLast, formatTime(s.lastLap))
-    setText(this.best, formatTime(s.bestLap))
+    // Lap times change a few times a minute: formatted only then.
+    if (s.lastLap !== this.lastLapShown) {
+      this.lastLapShown = s.lastLap
+      setText(this.last, formatTime(s.lastLap))
+      setText(this.raceLast, formatTime(s.lastLap))
+    }
+    if (s.bestLap !== this.bestLapShown) {
+      this.bestLapShown = s.bestLap
+      setText(this.best, formatTime(s.bestLap))
+    }
 
     // The delta is a row like the others now, so it keeps its slot rather than
     // appearing and collapsing the card under it.
@@ -880,6 +893,11 @@ export class Hud {
       this.steerRail.style.transform = `translateX(${(0.5 - steer / 2000) * 100}%)`
     }
 
+    const c = this.chipState
+    if (c.viewport === s.viewportLabel && c.input === s.inputLabel && c.camera === s.cameraLabel
+      && c.ghost === s.ghost && c.easy === s.easy && c.tc === s.tcLevel && c.abs === s.abs) return
+    c.viewport = s.viewportLabel; c.input = s.inputLabel; c.camera = s.cameraLabel
+    c.ghost = s.ghost; c.easy = s.easy; c.tc = s.tcLevel; c.abs = s.abs
     setText(this.camera, s.cameraLabel)
     setText(this.inputChip, s.inputLabel)
     setText(this.viewportChip, s.viewportLabel)
@@ -920,8 +938,13 @@ function el<K extends keyof HTMLElementTagNameMap>(
  * times, sector splits and setting names that change a few times a minute.
  */
 function setText(node: HTMLElement, value: string): void {
-  if (node.textContent !== value) node.textContent = value
+  // Compared against what we last wrote, not read back: reading `textContent`
+  // builds a fresh string every time, 29 of them a frame.
+  if (written.get(node) === value) return
+  written.set(node, value)
+  node.textContent = value
 }
+const written = new WeakMap<HTMLElement, string>()
 
 /** Show or hide, writing the style only on the transition — same reasoning. */
 function setDisplay(node: HTMLElement, shown: boolean): void {
