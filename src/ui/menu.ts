@@ -42,6 +42,8 @@ import { usernameHint } from '../shared/playerIdentity'
 import { RELEASED_PRESETS, RELEASED_TRACKS } from '../shared/released'
 import type { PlayerProfile, PlayerProfileClient } from '../storage/player'
 import { roomTransport } from '../multiplayer/rooms'
+import { PROTOCOL, TRACKS as ONLINE_TRACKS, type RoomConfig } from '../multiplayer/protocol'
+import type { FinishView, LobbyView, OnlinePauseView } from '../multiplayer/session'
 import { drivingLibraryUrl } from '../telemetry/urls'
 
 /**
@@ -122,12 +124,34 @@ export class Menu {
   onProfileClaimed: () => void = () => {}
   onSelectionChange: (s: Selection) => void = () => {}
   onSettingsChange: (s: Settings) => void = () => {}
+  /** Multiplayer: make a room with these rules, or join one by its code. */
+  onHost: (name: string, config: RoomConfig) => void = () => {}
+  onJoin: (name: string, code: string) => void = () => {}
+  /** In the lobby: the host starts the race; anyone leaves the room. */
+  onStartRoom: () => void = () => {}
+  onLeaveRoom: () => void = () => {}
+  /** In the race: back to it, or (host) everyone back to the grid. */
+  onOnlineResume: () => void = () => {}
+  onRematch: () => void = () => {}
 
   private readonly deps: MenuDeps
   private readonly panel: HTMLDivElement
   /** The two full-lock lines over the picture. Built once, moved as needed. */
   private readonly lock: LockPreview
-  private flowStep: 'mode' | 'circuit' | 'handling' | 'race' = 'mode'
+  private flowStep: 'mode' | 'circuit' | 'handling' | 'race' | OnlineStep = 'mode'
+  /** Multiplayer: the name, the rules a host picks, and where a request stands. */
+  private onlineName = ''
+  private onlineLaps = 3
+  private onlineContact = false
+  private joinCode = ''
+  /** Opened from an invite link: just the name and Join. */
+  private invitedCode: string | null = null
+  private onlineBusy = false
+  private onlineStatus: { text: string; error: boolean } | null = null
+  private lobbyView: LobbyView | null = null
+  private lobbyRefs: { drivers: HTMLElement; status: HTMLElement; start: HTMLButtonElement | null } | null = null
+  /** The in-race menu of an online race is open (settings come back to it). */
+  private onlinePause: OnlinePauseView | null = null
   private timeSelection: Pick<Selection, 'trackId' | 'preset'> = { trackId: 'power_8', preset: 'legacy' }
   private mainOpen = false
   private controlsOpen = false
@@ -266,6 +290,7 @@ export class Menu {
   hide(): void {
     this.root.classList.add('is-hidden')
     this.pausedStatus = undefined
+    this.onlinePause = null
     this.hideLock()
   }
 
@@ -278,6 +303,8 @@ export class Menu {
     }
     if (this.settingsOpen) this.leaveSettings()
     else if (this.controlsOpen || this.recordsOpen) this.renderFlow()
+    // The lobby is left with its own button, never by a stray Escape.
+    else if (this.mainOpen && this.flowStep === 'lobby') return true
     else if (this.mainOpen && this.flowStep !== 'mode') this.backFlow()
     else return false
     return true
@@ -322,6 +349,8 @@ export class Menu {
 
   private renderFlow(): void {
     this.pausedStatus = undefined
+    this.onlinePause = null
+    this.lobbyRefs = null
     // Leaving the screen a queued Drive was pressed on cancels it.
     this.queuedDrive = null
     const focused = document.activeElement
@@ -336,20 +365,33 @@ export class Menu {
     const top = el('header', 'flow-top')
     const wordmark = el('button', 'flow-wordmark')
     wordmark.textContent = 'Bite Point'
-    wordmark.addEventListener('click', () => this.showMain())
+    wordmark.addEventListener('click', () => {
+      // Home from the lobby would strand the room: leaving it is explicit.
+      if (this.flowStep === 'lobby') return
+      this.showMain()
+    })
     const trail = el('nav', 'flow-trail')
     trail.setAttribute('aria-label', 'Session setup')
+    const online = isOnlineStep(this.flowStep)
     const steps = this.flowStep === 'mode' ? ['Session']
+      : this.flowStep === 'lobby' ? ['Session', 'Multiplayer', 'Lobby']
+      : online ? ['Session', 'Multiplayer', 'Circuit', 'Rules']
       : this.selection.mode === 'race' ? ['Session', 'Race setup']
       : ['Session', 'Circuit', 'Handling']
-    const active = this.flowStep === 'mode' ? 0 : this.flowStep === 'handling' ? 2 : 1
+    const active = this.flowStep === 'mode' ? 0
+      : this.flowStep === 'online' ? 1
+      : this.flowStep === 'onlineCircuit' || this.flowStep === 'lobby' ? 2
+      : this.flowStep === 'onlineRules' ? 3
+      : this.flowStep === 'handling' ? 2 : 1
     steps.forEach((label, index) => {
       const step = el('button', 'flow-trail-step')
       step.textContent = `${String(index + 1).padStart(2, '0')} / ${label}`
-      step.disabled = index >= active
+      step.disabled = index >= active || this.flowStep === 'lobby' || this.onlineBusy
       if (index === active) step.setAttribute('aria-current', 'step')
       step.addEventListener('click', () => {
-        this.flowStep = index === 0 ? 'mode' : 'circuit'
+        this.flowStep = index === 0 ? 'mode'
+          : online ? index === 1 ? 'online' : 'onlineCircuit'
+          : 'circuit'
         this.renderFlow()
       })
       trail.append(step)
@@ -388,14 +430,30 @@ export class Menu {
     } else {
       const header = el('div', 'flow-heading')
       const kicker = el('p', 'flow-kicker')
-      kicker.textContent = this.selection.mode === 'race' ? 'Race / event setup' : 'Time trial'
+      kicker.textContent = this.flowStep === 'lobby' ? `Multiplayer / room ${this.lobbyView?.code ?? ''}`
+        : online ? 'Multiplayer (beta)'
+        : this.selection.mode === 'race' ? 'Race / event setup' : 'Time trial'
       const title = el('h1', 'flow-title')
-      title.textContent = this.flowStep === 'circuit' ? 'Choose your circuit.'
-        : this.flowStep === 'handling' ? 'Set your balance.' : 'Croft Bay.'
+      title.textContent = this.flowStep === 'circuit' || this.flowStep === 'onlineCircuit' ? 'Choose your circuit.'
+        : this.flowStep === 'handling' ? 'Set your balance.'
+        : this.flowStep === 'onlineRules' ? 'Set the rules.'
+        : this.flowStep === 'online' ? this.invitedCode ? 'Join the race.' : 'Race online.'
+        : this.flowStep === 'lobby' ? 'Lobby.'
+        : 'Croft Bay.'
       header.append(kicker, title)
       body.append(header)
 
-      if (this.flowStep === 'race') {
+      if (this.flowStep === 'online') body.append(this.renderOnlineStart())
+      else if (this.flowStep === 'onlineCircuit') body.append(this.renderTracks(ONLINE_TRACKS))
+      else if (this.flowStep === 'onlineRules') {
+        const circuit = this.deps.tracks.find((track) => track.id === this.selection.trackId)
+        const location = el('p', 'flow-context')
+        location.textContent = circuit?.label ?? this.selection.trackId
+        header.append(location)
+        body.append(this.renderOnlineRules(), this.renderSetup(), this.onlineStatusLine())
+      }
+      else if (this.flowStep === 'lobby') body.append(this.renderLobby())
+      else if (this.flowStep === 'race') {
         header.append(this.renderEventProgress())
         body.append(this.renderRaceEvent())
       }
@@ -411,11 +469,21 @@ export class Menu {
       const actions = el('div', 'flow-actions')
       const back = el('button', 'flow-link flow-back')
       const canReset = this.flowStep === 'race' && !!this.raceEvent?.qualifying && !this.raceEvent.completed
-      back.textContent = canReset ? 'New event' : '← Back'
+      back.textContent = canReset ? 'New event' : this.flowStep === 'lobby' ? 'Leave room' : '← Back'
+      back.disabled = this.onlineBusy
       back.addEventListener('click', () => {
         if (canReset) { this.onNewEvent(); this.renderFlow() }
+        else if (this.flowStep === 'lobby') this.onLeaveRoom()
         else this.backFlow()
       })
+      if (online) {
+        actions.append(back)
+        const onward = this.onlineNext()
+        if (onward) actions.append(onward)
+        footer.append(actions)
+        this.panel.append(top, body, footer)
+        return
+      }
       const next = el('button', 'flow-continue')
       next.textContent = this.flowStep === 'circuit' ? 'Continue'
         : SHOW_REFERENCE_DRIVER ? 'Watch' : this.flowStep === 'race'
@@ -448,7 +516,11 @@ export class Menu {
   }
 
   private backFlow(): void {
-    this.flowStep = this.flowStep === 'handling' ? 'circuit' : 'mode'
+    this.flowStep = this.flowStep === 'handling' ? 'circuit'
+      : this.flowStep === 'onlineRules' ? 'onlineCircuit'
+      : this.flowStep === 'onlineCircuit' ? 'online'
+      : 'mode'
+    if (this.flowStep === 'mode') this.invitedCode = null
     this.renderFlow()
   }
 
@@ -548,6 +620,383 @@ export class Menu {
     return section
   }
 
+
+  // --- multiplayer ---------------------------------------------------------
+
+  /** The multiplayer screens: host or join. `code` comes from an invite link. */
+  showOnline(code?: string): void {
+    if (code) { this.invitedCode = cleanCode(code); this.joinCode = this.invitedCode }
+    if (!this.onlineName) {
+      let saved: string | null = null
+      try { saved = localStorage.getItem(ONLINE_NAME_KEY) } catch { /* storage blocked */ }
+      this.onlineName = saved ?? this.deps.profiles?.current?.username ?? 'Driver'
+    }
+    // Rooms race the circuits every version of the game agrees on.
+    if (!(ONLINE_TRACKS as readonly string[]).includes(this.selection.trackId)) {
+      const first = ONLINE_TRACKS.find((id) => this.deps.tracks.some((t) => t.id === id))
+      if (first) {
+        this.selection = { ...this.selection, trackId: first, ghostEntryId: null }
+        this.onSelectionChange(this.selection)
+      }
+    }
+    this.onlineBusy = false
+    this.onlineStatus = null
+    this.flowStep = 'online'
+    this.renderFlow()
+  }
+
+  /** Creating or joining a room failed before there was a lobby. */
+  onlineFailed(message: string): void {
+    this.onlineBusy = false
+    this.onlineStatus = { text: message, error: true }
+    if (this.flowStep === 'lobby') this.flowStep = 'online'
+    this.renderFlow()
+  }
+
+  /** The room's lobby, live: shown, or updated in place when already up. */
+  showLobby(view: LobbyView): void {
+    const first = this.flowStep !== 'lobby'
+    this.lobbyView = view
+    this.onlineBusy = false
+    this.onlineStatus = null
+    if (first) {
+      this.flowStep = 'lobby'
+      this.renderFlow()
+      return
+    }
+    // Behind Settings or the controls screen: shown when the driver comes back.
+    if (!this.mainOpen || !this.lobbyRefs) return
+    this.lobbyRefs.drivers.replaceChildren(...this.lobbyDrivers(view))
+    this.lobbyRefs.status.textContent = view.status
+    if (this.lobbyRefs.start) this.lobbyRefs.start.disabled = !view.canStart
+  }
+
+  /** Out of the room: the next visit to the menu starts from the home screen. */
+  leftRoom(): void {
+    this.lobbyView = null
+    this.invitedCode = null
+    this.onlineBusy = false
+    this.flowStep = 'mode'
+  }
+
+  private onlineNameOk(): string | null {
+    const name = this.onlineName.trim().slice(0, 24)
+    if (!name) {
+      this.onlineStatus = { text: 'Enter your driver name.', error: true }
+      this.renderFlow()
+      return null
+    }
+    try { localStorage.setItem(ONLINE_NAME_KEY, name) } catch { /* storage blocked */ }
+    return name
+  }
+
+  private joinRoom(): void {
+    const name = this.onlineNameOk()
+    if (!name || this.onlineBusy) return
+    const code = cleanCode(this.joinCode)
+    if (code.length !== 6) {
+      this.onlineStatus = { text: 'Enter the six-character room code.', error: true }
+      this.renderFlow()
+      return
+    }
+    this.onlineBusy = true
+    this.onlineStatus = { text: 'Joining room…', error: false }
+    this.renderFlow()
+    this.onJoin(name, code)
+  }
+
+  private hostRoom(): void {
+    const name = this.onlineNameOk()
+    if (!name || this.onlineBusy) return
+    const preset = this.selection.preset === 'classic' ? 'classic' : 'legacy'
+    this.onlineBusy = true
+    this.onlineStatus = { text: 'Creating room…', error: false }
+    this.renderFlow()
+    this.onHost(name, {
+      protocol: PROTOCOL, trackId: this.selection.trackId, preset, laps: this.onlineLaps,
+      manual: this.settings.gearbox === 'manual', easy: this.selection.easy, contact: this.onlineContact,
+    })
+  }
+
+  private onlineStatusLine(): HTMLElement {
+    const line = el('p', 'flow-online-status')
+    line.setAttribute('role', 'status')
+    line.textContent = this.onlineStatus?.text ?? ''
+    line.classList.toggle('is-error', !!this.onlineStatus?.error)
+    return line
+  }
+
+  /** The footer's forward button for each multiplayer step, if it has one. */
+  private onlineNext(): HTMLButtonElement | null {
+    const next = el('button', 'flow-continue')
+    if (this.flowStep === 'onlineCircuit') {
+      next.textContent = 'Continue'
+      next.addEventListener('click', () => { this.flowStep = 'onlineRules'; this.renderFlow() })
+    } else if (this.flowStep === 'onlineRules') {
+      next.textContent = this.onlineBusy ? 'Creating room…' : 'Host room'
+      next.disabled = this.onlineBusy
+      next.addEventListener('click', () => this.hostRoom())
+    } else if (this.flowStep === 'online' && this.invitedCode) {
+      next.textContent = this.onlineBusy ? 'Joining…' : 'Join race'
+      next.disabled = this.onlineBusy
+      next.addEventListener('click', () => this.joinRoom())
+    } else if (this.flowStep === 'lobby' && this.lobbyView?.host) {
+      next.textContent = 'Start race'
+      next.disabled = !this.lobbyView.canStart
+      next.addEventListener('click', () => { next.disabled = true; this.onStartRoom() })
+      if (this.lobbyRefs) this.lobbyRefs.start = next
+    } else return null
+    return next
+  }
+
+  /** Your name, then host or join, as the home screen lays out its modes. */
+  private renderOnlineStart(): HTMLElement {
+    const wrap = el('div', 'flow-online')
+    const field = el('label', 'flow-online-field')
+    const label = el('span', 'flow-kicker')
+    label.textContent = 'Driver name'
+    const name = el('input', 'flow-online-name')
+    name.maxLength = 24
+    name.setAttribute('autocomplete', 'nickname')
+    name.spellcheck = false
+    name.value = this.onlineName
+    name.disabled = this.onlineBusy
+    name.addEventListener('input', () => { this.onlineName = name.value })
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter' && this.invitedCode) this.joinRoom() })
+    const note = el('span', 'flow-online-note')
+    note.textContent = 'Shown to the other drivers in the room.'
+    field.append(label, name, note)
+
+    const choices = el('div', 'flow-online-choices')
+    if (this.invitedCode) {
+      const invite = el('div', 'flow-online-invite')
+      const kicker = el('span', 'flow-kicker')
+      kicker.textContent = 'Invited to room'
+      const code = el('strong', 'flow-online-code-shown')
+      code.textContent = this.invitedCode
+      const blurb = el('span', 'flow-mode-description')
+      blurb.textContent = 'The host has chosen the circuit and the rules. Your steering, camera and sound settings come with you.'
+      invite.append(kicker, code, blurb)
+      choices.append(invite)
+      if (!this.onlineBusy) queueMicrotask(() => name.focus({ preventScroll: true }))
+    } else {
+      const host = el('button', 'flow-mode')
+      host.disabled = this.onlineBusy
+      const number = el('span', 'flow-mode-number')
+      number.textContent = '01'
+      const words = el('span', 'flow-mode-words')
+      const title = el('span', 'flow-mode-title')
+      title.textContent = 'Host a room'
+      const description = el('span', 'flow-mode-description')
+      description.textContent = 'Pick the circuit and the rules, then send the invite.'
+      words.append(title, description)
+      host.append(number, words, modeArrow())
+      host.addEventListener('click', () => {
+        if (!this.onlineNameOk()) return
+        this.onlineStatus = null
+        this.flowStep = 'onlineCircuit'
+        this.renderFlow()
+      })
+
+      const join = el('div', 'flow-mode flow-online-join')
+      const jNumber = el('span', 'flow-mode-number')
+      jNumber.textContent = '02'
+      const jWords = el('span', 'flow-mode-words')
+      const jTitle = el('span', 'flow-mode-title')
+      jTitle.textContent = 'Join a room'
+      const form = el('span', 'flow-online-code')
+      const code = el('input', 'flow-online-code-input')
+      code.maxLength = 6
+      code.placeholder = 'Room code'
+      code.autocomplete = 'off'
+      code.spellcheck = false
+      code.setAttribute('aria-label', 'Room code')
+      code.value = this.joinCode
+      code.disabled = this.onlineBusy
+      code.addEventListener('input', () => {
+        const clean = cleanCode(code.value)
+        if (clean !== code.value) code.value = clean
+        this.joinCode = clean
+      })
+      code.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.joinRoom() })
+      const go = el('button', 'flow-continue')
+      go.textContent = this.onlineBusy && this.joinCode ? 'Joining…' : 'Join'
+      go.disabled = this.onlineBusy
+      go.addEventListener('click', () => this.joinRoom())
+      form.append(code, go)
+      jWords.append(jTitle, form)
+      join.append(jNumber, jWords)
+      choices.append(host, join)
+    }
+    choices.append(this.onlineStatusLine())
+    wrap.append(field, choices)
+    return wrap
+  }
+
+  /** Laps and contact: the rules only a room has. Easy and the gearbox follow. */
+  private renderOnlineRules(): HTMLElement {
+    const wrap = el('div', 'menu-race flow-online-rules')
+    wrap.append(
+      stepper('Laps', this.onlineLaps, 1, 10, (v) => { this.onlineLaps = v; this.renderFlow() }),
+      // One row, not the two big spec cards: in a room it is one choice among
+      // several, and the cards pushed laps and contact off the screen.
+      labelledRow('Handling', segmented(
+        RELEASED_PRESETS.map((name) => ({ id: name, label: PRESET_INFO[name as 'legacy' | 'classic'].label })),
+        this.selection.preset === 'classic' ? 'classic' : 'legacy',
+        (id) => {
+          this.selection = { ...this.selection, preset: id as PresetName, ghostEntryId: null }
+          this.onSelectionChange(this.selection)
+          this.renderFlow()
+        },
+      )),
+      labelledRow('Contact', segmented(
+        [{ id: 'off', label: 'Ghost racing' }, { id: 'on', label: 'Car contact (beta)' }],
+        this.onlineContact ? 'on' : 'off',
+        (id) => { this.onlineContact = id === 'on'; this.renderFlow() },
+      )),
+    )
+    return wrap
+  }
+
+  private lobbyDrivers(view: LobbyView): HTMLElement[] {
+    return view.drivers.map((d, i) => {
+      const row = el('li', 'flow-qualifying-row flow-lobby-driver')
+      row.classList.toggle('is-player', d.tag === 'You')
+      row.classList.toggle('is-empty', !d.name)
+      const number = el('span', 'flow-grid-number')
+      number.textContent = String(i + 1).padStart(2, '0')
+      const colour = el('i', 'flow-grid-colour')
+      colour.style.background = d.name ? liveryCss(d.tag === 'You' ? PLAYER_LIVERY : fieldLivery(i)) : 'transparent'
+      const name = el('span', 'flow-grid-driver')
+      name.textContent = d.name ?? 'Waiting for a driver…'
+      const tag = el('span', 'flow-grid-time')
+      tag.textContent = d.tag
+      row.append(number, colour, name, tag)
+      return row
+    })
+  }
+
+  /** The room: where, under what rules, who is in, and the invite. */
+  private renderLobby(): HTMLElement {
+    const view = this.lobbyView!
+    const c = view.config
+    const grid = el('div', 'flow-race-event')
+    const venue = el('section', 'flow-venue')
+    const circuit = this.deps.tracks.find((t) => t.id === c.trackId)
+    if (circuit) {
+      const map = el('div', 'flow-venue-map')
+      map.append(buildTrackMap(circuit))
+      const facts = el('div', 'flow-venue-facts')
+      facts.textContent = `${circuit.label} / ${(circuit.length / 1000).toFixed(2)} km / ${circuit.corners} corners`
+      venue.append(map, facts)
+    }
+    const rules: [string, string][] = [
+      ['Handling', c.preset === 'classic' ? PRESET_INFO.classic.label : PRESET_INFO.legacy.label],
+      ['Laps', String(c.laps)],
+      ['Gearbox', c.manual ? 'Manual' : 'Automatic'],
+      ['Contact', c.contact ? 'Car contact' : 'Ghost racing'],
+      ['Easy mode', c.easy ? 'On' : 'Off'],
+    ]
+    const list = el('div', 'flow-lobby-rules')
+    for (const [k, v] of rules) {
+      const row = el('div', 'flow-fixed-trim')
+      const label = el('span', 'flow-kicker')
+      label.textContent = k
+      const value = el('strong', '')
+      value.textContent = v
+      row.append(label, value)
+      list.append(row)
+    }
+    venue.append(list)
+
+    const side = el('section', 'flow-qualifying-results flow-lobby')
+    const label = el('p', 'flow-kicker')
+    label.textContent = 'Drivers'
+    const drivers = el('ol', 'flow-qualifying-order')
+    drivers.append(...this.lobbyDrivers(view))
+    const inviteLabel = el('p', 'flow-kicker flow-lobby-invite-label')
+    inviteLabel.textContent = 'Invite'
+    const invite = el('div', 'flow-lobby-invite')
+    const link = el('input', 'flow-lobby-link')
+    link.readOnly = true
+    link.value = view.invite
+    link.setAttribute('aria-label', 'Invite link')
+    const copy = el('button', 'flow-link')
+    copy.textContent = 'Copy link'
+    copy.addEventListener('click', () => {
+      void navigator.clipboard.writeText(view.invite).then(() => { copy.textContent = 'Copied' })
+        .catch(() => { link.focus(); link.select(); copy.textContent = 'Press Ctrl+C' })
+    })
+    const code = el('span', 'flow-lobby-code')
+    code.textContent = `Code ${view.code}`
+    invite.append(link, copy)
+    const status = el('p', 'flow-online-status')
+    status.setAttribute('role', 'status')
+    status.textContent = view.status
+    side.append(label, drivers, inviteLabel, invite, code, status)
+    grid.append(venue, side)
+    this.lobbyRefs = { drivers, status, start: null }
+    return grid
+  }
+
+  /** The in-race menu. The race carries on behind it. */
+  showOnlinePause(view: OnlinePauseView): void {
+    this.show('dialog')
+    this.onlinePause = view
+    this.root.classList.add('menu-pause')
+    this.panel.replaceChildren()
+    const eyebrow = el('div', 'eyebrow')
+    eyebrow.textContent = `Multiplayer / room ${view.code}`
+    const title = el('h1', 'menu-title')
+    title.append(this.deps.tracks.find((t) => t.id === view.trackId)?.label ?? view.trackId, period())
+    const meta = el('p', 'pause-context')
+    meta.textContent = 'The race carries on. Your car slows to a stop while this is open.'
+    const actions = el('div', 'menu-actions pause-actions')
+    actions.append(actionButton('play', 'Resume', 'Esc', 'btn-primary', () => { this.hide(); this.onOnlineResume() }))
+    if (view.host) actions.append(actionButton('reset', 'Restart race', '', '', () => { this.hide(); this.onRematch() }))
+    actions.append(
+      actionButton('sliders', 'Settings', '', '', () => this.showSettings()),
+      actionButton('menu', 'Leave room', '', '', () => this.onLeaveRoom()),
+    )
+    this.panel.append(eyebrow, title, meta, actions, this.renderHelp(DRIVING_KEYS))
+  }
+
+  /** Your result, and (host) a rematch. */
+  showOnlineFinish(view: FinishView): void {
+    this.show('dialog')
+    this.root.classList.add('menu-pause')
+    this.panel.replaceChildren()
+    const eyebrow = el('div', 'eyebrow')
+    eyebrow.textContent = 'Race finished'
+    const title = el('h1', 'menu-title')
+    title.textContent = view.title
+    const meta = el('p', 'pause-context')
+    meta.textContent = view.detail
+    const actions = el('div', 'menu-actions pause-actions')
+    if (view.host) actions.append(actionButton('reset', 'Race again', '', 'btn-primary', () => this.onRematch()))
+    actions.append(actionButton('menu', 'Leave room', '', '', () => this.onLeaveRoom()))
+    this.panel.append(eyebrow, title, meta, actions)
+  }
+
+  /** The room ended under you: say why, then home. */
+  showOnlineStopped(message: string): void {
+    this.leftRoom()
+    this.show('dialog')
+    this.root.classList.add('menu-pause')
+    this.panel.replaceChildren()
+    const eyebrow = el('div', 'eyebrow')
+    eyebrow.textContent = 'Multiplayer'
+    const title = el('h1', 'menu-title')
+    title.append('Race stopped', period())
+    const meta = el('p', 'pause-context')
+    meta.textContent = message
+    const actions = el('div', 'menu-actions pause-actions')
+    actions.append(
+      actionButton('play', 'Multiplayer', '', 'btn-primary', () => this.showOnline()),
+      actionButton('menu', 'Main menu', '', '', () => this.showMain()),
+    )
+    this.panel.append(eyebrow, title, meta, actions)
+  }
 
   /** Full reference, deliberately one step away from the selection screen. */
   private showControls(): void {
@@ -1612,7 +2061,8 @@ export class Menu {
    * all. Nothing is destructive, so nothing needs confirming.
    */
   private leaveSettings(): void {
-    if (this.pausedStatus !== undefined) this.showPause(this.pausedStatus)
+    if (this.onlinePause) this.showOnlinePause(this.onlinePause)
+    else if (this.pausedStatus !== undefined) this.showPause(this.pausedStatus)
     else this.renderFlow()
   }
 
@@ -2003,20 +2453,18 @@ export class Menu {
       beta.textContent = '(beta)'
       title.append('Multiplayer', beta)
       const description = el('span', 'flow-mode-description')
-      description.textContent = 'Race a friend online. Private rooms for two.'
+      description.textContent = 'Race a friend online. Host a room or join one.'
       words.append(title, description)
       multiplayer.append(number, words, modeArrow())
-      multiplayer.addEventListener('click', () => {
-        window.location.href = new URL('multiplayer.html', document.baseURI).href
-      })
+      multiplayer.addEventListener('click', () => this.showOnline())
       wrap.append(multiplayer)
     }
     return wrap
   }
 
-  private renderTracks(): HTMLElement {
+  private renderTracks(ids: readonly string[] = RELEASED_TRACKS): HTMLElement {
     const section = el('section', 'menu-section')
-    const released = RELEASED_TRACKS
+    const released = ids
       .map((id) => this.deps.tracks.find((t) => t.id === id))
       .filter((t): t is TrackManifestEntry => t !== undefined)
     section.append(sectionTitle('Circuit', `${released.length}`))
@@ -2420,8 +2868,10 @@ function sessionFact(label: string, value: string, note: string, extra: string):
 }
 
 /**
- * A compact timing trace. Invalid laps keep their place on the x-axis but do
- * not stretch the time scale or connect two clean laps across a broken one.
+ * A compact timing trace. An invalid lap near the clean pace is drawn as a
+ * cross at its real time; a far-off one (a spin, a long excursion) is pinned
+ * to the chart's edge so it cannot squash the scale. Invalid laps never join
+ * the line between two clean laps.
  */
 function sessionChart(summary: SessionSummary, analysis: SessionAnalysis): HTMLElement {
   const figure = el('figure', 'session-chart')
@@ -2444,7 +2894,18 @@ function sessionChart(summary: SessionSummary, analysis: SessionAnalysis): HTMLE
   const BOTTOM = 30
   const plotW = W - LEFT - RIGHT
   const plotH = H - TOP - BOTTOM
-  const times = analysis.validLaps.map((lap) => lap.time)
+  const clean = analysis.validLaps.map((lap) => lap.time)
+  const others = summary.laps.filter((lap) => !lap.valid && Number.isFinite(lap.time)).map((lap) => lap.time)
+  // Invalid laps within reach of the clean pace widen the scale so they can
+  // sit at their real time; anything further out is pinned to an edge.
+  const near = (time: number): boolean => {
+    if (clean.length === 0) return true
+    const lo = Math.min(...clean)
+    const hi = Math.max(...clean)
+    const reach = Math.max(1.5, (hi - lo) * 0.5)
+    return time >= lo - reach && time <= hi + reach
+  }
+  const times = [...clean, ...others.filter(near)]
   const rawMin = times.length > 0 ? Math.min(...times) : 0
   const rawMax = times.length > 0 ? Math.max(...times) : 1
   // A minimum one-second window keeps a 0.03 s wobble from looking dramatic.
@@ -2509,11 +2970,12 @@ function sessionChart(summary: SessionSummary, analysis: SessionAnalysis): HTMLE
     }
 
     if (!lap.valid) {
-      // Invalid is not a quick time. Keep it on the upper failure rail rather
-      // than letting its cross occupy the faster, lower edge of the plot.
-      const py = TOP
+      // A cross at the time the lap took, or on the edge it ran off.
+      const py = !Number.isFinite(lap.time) ? TOP
+        : Math.min(TOP + plotH, Math.max(TOP, y(lap.time)))
       const size = 4
-      svg.append(
+      const mark = svgNode('g', {})
+      mark.append(
         svgNode('line', {
           x1: px - size, y1: py - size, x2: px + size, y2: py + size,
           class: 'session-invalid-mark',
@@ -2523,6 +2985,10 @@ function sessionChart(summary: SessionSummary, analysis: SessionAnalysis): HTMLE
           class: 'session-invalid-mark',
         }),
       )
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title')
+      title.textContent = `Lap ${lap.number}: ${formatTime(lap.time)}, invalid`
+      mark.append(title)
+      svg.append(mark)
       continue
     }
 
@@ -2828,3 +3294,10 @@ function switchToggle(
   wrap.append(input, knob, text)
   return wrap
 }
+
+type OnlineStep = 'online' | 'onlineCircuit' | 'onlineRules' | 'lobby'
+const isOnlineStep = (step: string): step is OnlineStep =>
+  step === 'online' || step === 'onlineCircuit' || step === 'onlineRules' || step === 'lobby'
+const ONLINE_NAME_KEY = 'bitepoint:multiplayer-name'
+/** Room codes are six hex digits; anything else typed or pasted is dropped. */
+const cleanCode = (v: string): string => v.toUpperCase().replace(/[^A-F0-9]/g, '').slice(0, 6)

@@ -35,6 +35,8 @@ import { InputState } from './game/input'
 import { applyViewport, nextViewport, VIEWPORT_LABEL, type ViewportMode } from './game/viewport'
 import { Sound } from './audio/sound'
 import { attractLineFromPath, bakeAttractLine, type AttractLine } from './render/attractLine'
+import { OnlineSession } from './multiplayer/session'
+import { createRoom, joinRoom, roomTransport, type Room } from './multiplayer/rooms'
 import { GhostPath } from './render/ghostPath'
 import { CAMERA_LABEL } from './render/cameras'
 import { Crossfade } from './render/crossfade'
@@ -456,6 +458,11 @@ async function boot(): Promise<void> {
   /** Smoothed ABS intervention for the badge. */
   let absBite = 0
   let attractTime = 0
+  /**
+   * A multiplayer room, while one is open. It drives the picture once its race
+   * is on; until then the menu's circuit flies behind the lobby as usual.
+   */
+  let online: OnlineSession | null = null
 
   /**
    * Every page load builds Silverstone first, the opening video's circuit,
@@ -1214,6 +1221,7 @@ async function boot(): Promise<void> {
   // --- loop ----------------------------------------------------------------
   const fpsProbe = SHOW_FPS_OVERLAY ? buildFpsOverlay(stage) : null
   const fixedUpdate = (): void => {
+      if (online) { online.fixed(); return }
       if (!running || !sim || !track) return
       // Copied into the same objects every tick, not fresh ones: sixty a
       // second per car was steady garbage for the collector.
@@ -1329,6 +1337,11 @@ async function boot(): Promise<void> {
   const drawFrame = (alpha: number, dtWall: number): void => {
       if (finishState === 'results') return
       if (recordingOpening) return
+      if (online?.racing) {
+        online.draw(alpha, dtWall)
+        curtain.afterFrame()
+        return
+      }
       if (!running && !paused && !track && nightRun && nightReady) {
         nightRun.update(Math.min(dtWall, 1 / 20))
         renderer.renderNightRun(nightRun, dtWall)
@@ -1526,6 +1539,13 @@ async function boot(): Promise<void> {
 
   // --- events --------------------------------------------------------------
   input.onAction = (action) => {
+    if (online) {
+      if (action === 'camera') applySettings({ ...settings, camera: renderer.rig.cycle() })
+      if (action !== 'pause' || menu.handleEscape()) return
+      if (online.paused) { menu.hide(); online.resume() }
+      else if (online.pause()) menu.showOnlinePause(online.pauseView())
+      return
+    }
     if (finishState === 'results') {
       if (action === 'restart') restartLap()
       else if (action === 'pause') quitToMenu()
@@ -1588,6 +1608,94 @@ async function boot(): Promise<void> {
   }
 
   menu.onStart = (sel) => void start(sel)
+
+  // --- multiplayer ---------------------------------------------------------
+  /** Make or join a room, then hand it the screen. */
+  async function openOnline(make: () => Promise<Room>): Promise<void> {
+    if (online) return
+    finishOpening(false)
+    endNightRun(false)
+    // The click is the gesture the browser wants before it allows sound.
+    if (settings.volume > 0) sound.start()
+    let room: Room
+    try { room = await make() } catch (e) {
+      const message = e instanceof Error ? e.message : 'Could not connect.'
+      menu.onlineFailed(message.includes('JSON') || message.includes('fetch') ? 'Room service unavailable. Please try again.' : message)
+      return
+    }
+    loop.resumeSimulation(true)
+    const session: OnlineSession = new OnlineSession({
+      renderer, hud, input, sound, stage,
+      settings: () => settings,
+      track: async (trackId) => {
+        const loaded = await ensureTrack(trackId)
+        if (!track || track.id !== trackId) {
+          await renderer.setTrack(loaded, undefined, undefined, () => false)
+          track = loaded
+          hud.setTrack(loaded)
+        }
+      },
+      ui: {
+        lobby: (view) => { if (online === session) menu.showLobby(view) },
+        race: async (build) => {
+          const label = manifest.find((t) => t.id === session.config.trackId)?.label ?? 'Circuit'
+          await curtain.cover(label, 'Multiplayer')
+          menu.hide()
+          try { await build() } catch (error) { console.error('[online]', error) }
+          hud.root.classList.remove('is-hidden')
+          curtain.liftAfterFrame()
+        },
+        finish: (view) => {
+          if (online !== session) return
+          if (view) menu.showOnlineFinish(view)
+          else if (!session.paused) menu.hide()
+        },
+        stopped: (message) => {
+          if (online !== session) return
+          closeOnline()
+          curtain.lift()
+          menu.showOnlineStopped(message)
+        },
+      },
+    }, room)
+    online = session
+    void session.open()
+  }
+  /** The room is gone: give the menu its circuit and flyover back. */
+  function closeOnline(): void {
+    online = null
+    input.release()
+    renderer.setOpponentStates([])
+    renderer.setOpponents(params(current), 0)
+    hud.root.classList.add('is-hidden')
+    hud.resetLap()
+    sound.idle()
+    menu.leftRoom()
+    // The single-player circuit, if the room raced somewhere else.
+    preview(menu.selection.trackId)
+    refreshAttractLine()
+  }
+  menu.onHost = (name, config) => void openOnline(() => createRoom(name, config))
+  menu.onJoin = (name, code) => void openOnline(() => joinRoom(name, code))
+  menu.onStartRoom = () => online?.start()
+  menu.onRematch = () => online?.rematch()
+  menu.onOnlineResume = () => online?.resume()
+  menu.onLeaveRoom = () => {
+    const session = online
+    if (!session) return
+    closeOnline()
+    void session.leave()
+    menu.showOnline()
+  }
+  window.addEventListener('pagehide', () => { void online?.leave() })
+  // An invite link (`?room=ABC123`) opens straight on the join screen.
+  const invited = new URLSearchParams(location.search).get('room')
+  if (invited && roomTransport() !== null) {
+    menu.showOnline(invited)
+    const clean = new URL(location.href)
+    clean.searchParams.delete('room')
+    history.replaceState(null, '', clean.href)
+  }
   menu.onQualify = (sel) => void start(sel, true)
   menu.onNewEvent = () => {
     weekend = new RaceEvent(menu.selection, crypto.getRandomValues(new Uint32Array(1))[0]!)
