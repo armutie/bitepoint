@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { guidePathOf, type GuideLineFile } from '../core/guideLine'
 import { Track, type TrackData } from '../core/track'
 import { RELEASED_TRACKS } from '../shared/released'
-import { brakeCue, guideTiles, type GuideTile } from './racingGuide'
+import { brakingEnvelope, guideTiles, zoneCue, type GuideTile } from './racingGuide'
 
 /** A straight 400 m long into a 25 m/s corner, then a straight again. */
 function straightIntoCorner(): GuideTile[] {
@@ -17,70 +17,68 @@ function straightIntoCorner(): GuideTile[] {
   return guideTiles({ x, y, dist, speed, total: n * 4 })
 }
 
-describe('racing guide brake cue', () => {
+describe('racing guide braking zones', () => {
   const brake = (): number => 30
-  const out = new Float32Array(48)
-  const cue = (tiles: GuideTile[], at: number, speed: number, decel = 0): number[] => {
-    brakeCue(tiles, at, 1, 48, speed, decel, brake, out)
+  const out = new Float32Array(60)
+  const zone = (tiles: GuideTile[], at: number, carry: number): number[] => {
+    const { env, falling } = brakingEnvelope(tiles, brake)
+    zoneCue(env, falling, at, 0, 60, carry, out)
     return Array.from(out)
   }
+  const reds = (cues: number[], at: number): number[] => cues.flatMap((c, k) => c >= 1 ? [at + k] : [])
 
-  it('stays green for a driver well under the corner speed', () => {
-    for (const u of cue(straightIntoCorner(), 60, 22)) expect(u).toBeLessThan(0.9)
+  it('shows no zone for a driver already slow enough', () => {
+    for (const c of zone(straightIntoCorner(), 60, 22)) expect(c).toBeLessThan(0.5)
   })
 
-  it('marks the braking zone red for a driver carrying straight-line speed', () => {
-    // 80 m/s into 25 m/s at 30 m/s² needs ~96 m; the corner is tile 100.
-    const u = cue(straightIntoCorner(), 60, 80)
-    const red = u.findIndex((x) => x >= 1)
-    expect(red).toBeGreaterThan(5)
-    expect(u[0]!).toBeLessThan(0.9)
+  it('marks one red zone ending at the corner, with amber before it', () => {
+    const cues = zone(straightIntoCorner(), 50, 80)
+    const red = reds(cues, 50)
+    expect(red.length).toBeGreaterThan(10)
+    // Contiguous, and it ends at the corner's slowest point (tile 100).
+    expect(red[red.length - 1]! - red[0]! + 1).toBe(red.length)
+    expect(red[red.length - 1]).toBe(100)
+    // Amber just before the red starts; green after the corner.
+    expect(cues[red[0]! - 50 - 1]!).toBeGreaterThan(0)
+    expect(cues[101 - 50]!).toBe(0)
   })
 
-  it('drive it: brake at the first red tile, and the red ahead clears before the corner', () => {
-    // Coast at 80 m/s until a tile two ahead turns red, then brake at the
-    // car's limit. While braking properly, the tiles past the release point
-    // must go green — not stay red to the corner and collapse at the bottom.
+  it('starts the zone earlier the faster you come', () => {
+    const fast = reds(zone(straightIntoCorner(), 40, 80), 40)[0]!
+    const slower = reds(zone(straightIntoCorner(), 40, 60), 40)[0]!
+    expect(fast).toBeLessThan(slower)
+  })
+
+  it('holds still while you brake through it, however you brake', () => {
+    // Drive in at 80, brake at the first red tile with a stab-and-release
+    // pattern. The guide latches the speed it saw when braking began, so
+    // every red tile still ahead stays red until the car passes it.
     const tiles = straightIntoCorner()
-    let s = 0, v = 80, decel = 0
-    const dt = 1 / 60
-    let releaseVisible = false
-    let maxRedWhileBraking = 0
+    const guide = { latched: null as number | null }
+    const { env, falling } = brakingEnvelope(tiles, brake)
+    let s = 0, v = 80, t = 0
+    let zoneAtOnset: number[] | null = null
     while (s < 400) {
       const at = Math.floor(s / 4)
-      const u = cue(tiles, at, v, decel)
-      if (decel === 0 && u[1]! >= 1) { decel = 30; continue }
-      if (decel > 0) {
-        // Tiles past the corner apex (tile 100) are the exit; look only up to it.
-        const toCorner = 100 - at - 1
-        const red = u.slice(0, Math.max(0, toCorner)).filter((x) => x >= 1).length
-        maxRedWhileBraking = Math.max(maxRedWhileBraking, red)
-        if (at < 95 && toCorner > 2 && u[toCorner - 1]! < 0.9) releaseVisible = true
+      const braking = zoneAtOnset !== null && Math.floor(t * 4) % 2 === 0 // on, off, on, off...
+      if (braking && guide.latched === null) guide.latched = v
+      zoneCue(env, falling, at, 0, 60, guide.latched ?? v, out)
+      const red = reds(Array.from(out), at)
+      if (zoneAtOnset === null && red[0] === at + 2) zoneAtOnset = red
+      if (zoneAtOnset) {
+        // Exactly the onset zone, minus the tiles already driven over.
+        expect(red).toEqual(zoneAtOnset.filter((i) => i >= at))
       }
-      if (decel > 0 && v <= 25.5) break
-      v = Math.max(0, v - decel * dt)
-      s += v * dt
+      if (braking) v = Math.max(25, v - 30 / 60)
+      if (zoneAtOnset) t += 1 / 60
+      s += v / 60
     }
-    expect(decel).toBeGreaterThan(0)
-    // Braking at the limit never leaves more than a tile or two red ahead...
-    expect(maxRedWhileBraking).toBeLessThanOrEqual(2)
-    // ...and the end of braking shows up green while the car is still braking.
-    expect(releaseVisible).toBe(true)
-    // It braked early enough to make the corner.
-    expect(s).toBeLessThan(100 * 4 + 4)
-  })
-
-  it('stays red at the far end for a driver braking too gently', () => {
-    const tiles = straightIntoCorner()
-    // At the braking point (80 m/s, ~100 m out) but only braking at half the limit.
-    const u = cue(tiles, 75, 80, 15)
-    expect(u.slice(0, 24).some((x) => x >= 1)).toBe(true)
+    expect(zoneAtOnset).not.toBeNull()
   })
 
   it('wraps round the lap', () => {
     const tiles = straightIntoCorner()
-    const u = cue(tiles, tiles.length - 3, 40)
-    expect(u.every((x) => Number.isFinite(x))).toBe(true)
+    expect(zone(tiles, tiles.length - 3, 40).every((c) => Number.isFinite(c))).toBe(true)
   })
 })
 
