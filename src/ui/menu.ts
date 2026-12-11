@@ -2116,11 +2116,12 @@ export class Menu {
       s.gearbox,
       (v) => set({ gearbox: v as Settings['gearbox'] }),
     ), off('gearbox'), revert('gearbox')))
-    const gearboxHint = el('p', 'menu-hint')
-    gearboxHint.textContent = s.gearbox === 'manual'
-      ? 'E / Q or mouse buttons to shift. Next drive.'
-      : 'Automatic shifts. Next drive.'
-    driving.append(gearboxHint)
+    // Only manual needs a word: the keys to shift with.
+    if (s.gearbox === 'manual') {
+      const gearboxHint = el('p', 'menu-hint')
+      gearboxHint.textContent = 'E / Q or mouse buttons to shift.'
+      driving.append(gearboxHint)
+    }
     driving.append(setRow('Racing line', segmented(
       [
         { id: 'on', label: 'On' },
@@ -2129,9 +2130,6 @@ export class Menu {
       s.racingLine ? 'on' : 'off',
       (v) => set({ racingLine: v === 'on' }),
     ), off('racingLine'), revert('racingLine')))
-    const lineHint = el('p', 'menu-hint')
-    lineHint.textContent = 'Easy mode only. Tiles turn amber, then red, when you need to brake.'
-    driving.append(lineHint)
     // ABS sits here rather than on the wheel with traction control, because
     // unlike TC it cannot be changed while driving — so it is a choice you make
     // before the lap, and one bit travels with the recording. Not offered in
@@ -2636,11 +2634,13 @@ export class Menu {
     )
     picker.setAttribute('role', 'group')
     picker.setAttribute('aria-label', 'Gearbox')
-    const blurb = el('span', 'switch-blurb')
-    blurb.textContent = this.settings.gearbox === 'manual'
-      ? 'Shift with E / Q or the mouse buttons.'
-      : 'The car shifts for you.'
-    wrap.append(title, picker, blurb)
+    wrap.append(title, picker)
+    // Only manual needs a word: the keys to shift with.
+    if (this.settings.gearbox === 'manual') {
+      const blurb = el('span', 'switch-blurb')
+      blurb.textContent = 'Shift with E / Q or the mouse buttons.'
+      wrap.append(blurb)
+    }
     return wrap
   }
 
