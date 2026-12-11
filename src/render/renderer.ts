@@ -42,6 +42,7 @@ import { PALETTE } from './palette'
 // Shared by the visible sky, reflection capture and shadow-casting sunlight.
 const SUN_OFFSET = new THREE.Vector3(140, 20, 190)
 import { PostPipeline } from './post'
+import { hdrSkyMaterial, hdrSkyWanted, loadHdrSky, sunFor } from './hdrSky'
 import { renderQuality, viewportPixelRatio, AdaptivePixelRatio } from './quality'
 import { buildScenerySteps, type Scenery } from './scenery'
 import { buildTerrainSteps } from './terrain'
@@ -145,7 +146,9 @@ export class Renderer {
   private opponents: CarModel[] = []
   private opponentStates: readonly CarState[] = []
   private debugLine: THREE.Line | null = null
-  private readonly environment: THREE.WebGLRenderTarget
+  private environment: THREE.WebGLRenderTarget
+  /** Where the sun is, from the car. The photographed sky moves it to its own. */
+  private readonly sunOffset = SUN_OFFSET.clone()
   private profiler: RenderProfiler | null = null
   toggleProfiling(): void {
     if(this.profiler){this.profiler.dispose();this.profiler=null}
@@ -228,8 +231,37 @@ export class Renderer {
 
     this.rig = new CameraRig(1)
     this.post = new PostPipeline(this.renderer, this.scene, this.rig.camera)
-    this.post.setSunDirection(SUN_OFFSET)
+    this.post.setSunDirection(this.sunOffset)
     this.resize()
+    if (hdrSkyWanted()) void this.useHdrSky()
+  }
+
+  /**
+   * Swap the procedural sky for the photographed one (`?sky=hdr`): backdrop,
+   * reflections and sun direction together, so the light matches what is seen.
+   */
+  private async useHdrSky(): Promise<void> {
+    const sky = await loadHdrSky('./sky/kloofendal', this.renderer.capabilities.getMaxAnisotropy())
+    const { rotation, dir } = sunFor(sky.meta, SUN_OFFSET)
+    const old = this.sky.material as THREE.Material
+    this.sky.material = hdrSkyMaterial(sky.backdrop, sky.meta.skyRange, rotation)
+    old.dispose()
+
+    const environmentScene = new THREE.Scene()
+    const capture = new THREE.Mesh(new THREE.SphereGeometry(2200, 64, 32),
+      hdrSkyMaterial(sky.lighting, sky.meta.range, rotation))
+    environmentScene.add(capture)
+    const pmrem = new THREE.PMREMGenerator(this.renderer)
+    const environment = pmrem.fromScene(environmentScene, 0.04, 0.1, 3000)
+    pmrem.dispose(); capture.geometry.dispose(); capture.material.dispose(); sky.lighting.dispose()
+    this.environment.dispose()
+    this.environment = environment
+    this.scene.environment = environment.texture
+
+    // A high sun is a white one; the procedural sky's is a low, warm one.
+    this.sunOffset.copy(dir).multiplyScalar(SUN_OFFSET.length())
+    this.sun.color.set(0xfff2e2)
+    this.post.setSunDirection(this.sunOffset)
   }
 
   setDebugLine(points: { x: number; y: number }[] | null): void {
@@ -899,7 +931,7 @@ export class Renderer {
 
   /** The run is over: its car is not needed again. */
   endNightRun(): void {
-    this.post.setSunDirection(SUN_OFFSET)
+    this.post.setSunDirection(this.sunOffset)
     if (!this.nightCar) return
     this.nightCar.root.removeFromParent()
     this.nightCar.dispose()
@@ -1099,7 +1131,7 @@ export class Renderer {
    * changes — only the box slides, so shadows stay put in the world.
    */
   private followWithSun(x: number, z: number): void {
-    this.sun.position.set(x + SUN_OFFSET.x, SUN_OFFSET.y, z + SUN_OFFSET.z)
+    this.sun.position.set(x + this.sunOffset.x, this.sunOffset.y, z + this.sunOffset.z)
     this.sun.target.position.set(x, 0, z)
   }
 

@@ -134,3 +134,40 @@ describe('low-speed controls', () => {
     expect(right.s.vx).toBeGreaterThan(0)
   })
 })
+
+describe('version 4 settling after a slide', () => {
+  it.each([
+    [0.3, 0.6, 2.0, 0],
+    [1.0, 0.8, 1.5, 0],
+    [0.8, 0.2, 2.5, 1],
+    [2.0, 1.5, 2.0, -1],
+  ])('vx %s, vy %s, yaw rate %s, steer %s comes to a full stop without pirouetting', (vx, vy, r, steer) => {
+    const car = carAt(vx)
+    car.s.vy = vy
+    car.s.r = r
+    drive(car, 600, 0, steer)
+    expect(speedOf(car.s)).toBe(0)
+    expect(car.s.r).toBe(0)
+    // Never more than a quarter turn while settling.
+    expect(Math.abs(car.s.yaw)).toBeLessThan(Math.PI / 4)
+    const { x, y, yaw } = car.s
+    drive(car, 120, 0, steer)
+    expect(car.s).toMatchObject({ x, y, yaw })
+  })
+
+  it('still rotates under power on full lock from a standstill', () => {
+    const car = carAt()
+    drive(car, 120, 1, 1)
+    expect(Math.abs(car.s.yaw)).toBeGreaterThan(0.3)
+    expect(speedOf(car.s)).toBeGreaterThan(2)
+  })
+
+  it('replays version 3 laps with the old behaviour', () => {
+    const car = carAt(0.3)
+    car.lowSpeedControls = 3
+    car.s.vy = 0.6
+    car.s.r = 2
+    drive(car, 600, 0)
+    expect(speedOf(car.s)).toBeGreaterThan(0.3)
+  })
+})

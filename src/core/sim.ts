@@ -748,7 +748,8 @@ export function verifyLapRecording(
     return rejected('Invalid rolling start format.')
   }
   if (recording.lowSpeedControls !== undefined && recording.lowSpeedControls !== true
-    && recording.lowSpeedControls !== 2 && recording.lowSpeedControls !== CURRENT_LOW_SPEED_CONTROLS) {
+    && recording.lowSpeedControls !== 2 && recording.lowSpeedControls !== 3
+    && recording.lowSpeedControls !== CURRENT_LOW_SPEED_CONTROLS) {
     return rejected('Unknown low-speed controls format.')
   }
   const layout = channelLayout(recording)

@@ -27,6 +27,7 @@ import type { Track } from '../core/track'
 import { PALETTE } from './palette'
 import type { Terrain } from './terrain'
 import { buildDriverEnvironmentSteps } from './driverEnvironment'
+import { buildWoodlandSteps } from './woodland'
 import { buildMainStraightSteps } from './mainStraight'
 import { buildSilverstoneVenueSteps } from './silverstoneVenue'
 
@@ -260,6 +261,10 @@ export function* buildScenerySteps(track: Track, terrain: Terrain): Generator<vo
   const driverEnvironment = yield* buildDriverEnvironmentSteps(track, terrain)
   decorativeRoot.add(driverEnvironment.root)
   disposables.push(driverEnvironment)
+  // The countryside past the hero trees: woods, tree lines and copses.
+  const woodland = yield* buildWoodlandSteps(track, terrain)
+  decorativeRoot.add(woodland.root)
+  disposables.push(woodland)
 
   complete = true
   return { root, decorativeRoot, dispose(): void { for (const d of disposables) d.dispose() } }

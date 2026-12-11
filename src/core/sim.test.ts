@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-import { Car } from './car'
+import { Car, CURRENT_LOW_SPEED_CONTROLS } from './car'
 import { handlingPreset, type CarParams } from './carParams'
 import { gridPose, GRID_SLOTS } from './grid'
 import { clamp, wrapAngle } from './math'
@@ -760,14 +760,14 @@ describe('brake-aware automatic lap compatibility', () => {
     const lap = driveLaps(sim, 1)[0]!
     expect(lap).toBeDefined()
     expect(lap.recording.brakeAwareAuto).toBe(schedule)
-    expect(lap.recording.lowSpeedControls).toBe(3)
+    expect(lap.recording.lowSpeedControls).toBe(CURRENT_LOW_SPEED_CONTROLS)
     const record = {
       trackId: track.id, preset: 'legacy', easy: false,
       time: lap.time, sectors: lap.sectors, recordedAt: '2026-10-13T00:00:00Z', recording: lap.recording,
     }
     const restored = deserializeLapRecord(serializeLapRecord(record))
     expect(restored.recording.brakeAwareAuto).toBe(schedule)
-    expect(restored.recording.lowSpeedControls).toBe(3)
+    expect(restored.recording.lowSpeedControls).toBe(CURRENT_LOW_SPEED_CONTROLS)
     const verified = verifyLapRecording(track, p, restored.recording)
     expect(verified.accepted, verified.reason).toBe(true)
     expect(verified.time).toBe(lap.time)

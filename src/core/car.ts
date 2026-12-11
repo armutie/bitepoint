@@ -136,9 +136,17 @@ const STOP_SPEED = 0.05
 const REVERSE_SPEED = 8 // m/s
 const BRAKE_SETTLE_SPEED = 0.8 // m/s, just above the lateral grip cutoff
 const BRAKE_SETTLE_DECEL = 4 // m/s² at full brake
+/** Version 4: how hard a tyre below the grip fade scrubs off sideways speed. */
+const REST_SCRUB_DECEL = 6 // m/s²
+/** Version 4: yaw damping across the whole grip fade while not driving. */
+const REST_YAW_DAMPING = 20 // 1/s
 
-export const CURRENT_LOW_SPEED_CONTROLS = 3
-export type LowSpeedControlsVersion = true | 2 | typeof CURRENT_LOW_SPEED_CONTROLS
+export const CURRENT_LOW_SPEED_CONTROLS = 4
+export type LowSpeedControlsVersion = true | 2 | 3 | typeof CURRENT_LOW_SPEED_CONTROLS
+
+function lowSpeedAtLeast(version: false | LowSpeedControlsVersion, minimum: number): boolean {
+  return typeof version === 'number' && version >= minimum
+}
 
 export interface CarState {
   /** Brake hold at rest, latched above the threshold while reverse is selected. */
@@ -469,8 +477,12 @@ export class Car {
 
     // Resistive longitudinal forces (profile drag + rolling).
     const drag = p.dragCoef * s.vx * Math.abs(s.vx)
-    const rr =
-      Math.abs(s.vx) > 0.05 ? p.rollingResistance * rollingMult * copysign(1.0, s.vx) : 0.0
+    const settles = lowSpeedAtLeast(this.lowSpeedControls, 4)
+    // Version 4 keeps rolling resistance down to a standstill, capped so it can
+    // stop the car but never reverse it; before, a coasting car crept at 5 cm/s.
+    const rr = settles
+      ? Math.min(p.rollingResistance * rollingMult, p.mass * Math.abs(s.vx) / h) * Math.sign(s.vx)
+      : Math.abs(s.vx) > 0.05 ? p.rollingResistance * rollingMult * copysign(1.0, s.vx) : 0.0
 
     // Static axle loads plus aero downforce (grows with speed^2).
     const downforce = p.downforceCoef * s.vx * s.vx
@@ -624,18 +636,43 @@ export class Car {
       s.vx = 0.0 // don't let braking drag the car into spurious reverse
     }
 
-    if (this.lowSpeedControls) {
+    if (settles && !reversing) {
+      // The grip fade keeps the tyre model sane near a standstill, but it also
+      // takes away the very forces that stop a real car: below 2 m/s a car
+      // that was sliding kept drifting sideways and swinging through half
+      // turns, and below 0.5 m/s it could creep sideways forever. A real tyre
+      // dragged sideways at walking pace stops at once, so scrub the sideways
+      // speed by what the fade removed, and when the driver is not asking for
+      // drive, damp the yaw over the same band. Powered rotation (a donut, a
+      // launch on full lock) is untouched because damping needs a lifted pedal.
+      const fadeGap = 1 - clamp((speedOf(s) - 0.5) / 1.5, 0, 1)
+      if (fadeGap > 0) {
+        const scrub = REST_SCRUB_DECEL * fadeGap * gripMult * h
+        s.vy -= clamp(s.vy, -scrub, scrub)
+        if (throttle <= 0) {
+          s.r *= Math.exp(-REST_YAW_DAMPING * fadeGap * h)
+          if (Math.abs(s.r) < 1e-4) s.r = 0
+          // The coasting wheel model decays geometrically; call a crawl a stop.
+          if (Math.abs(s.vx) < 1e-6) s.vx = s.wheelVr = 0
+        }
+        if (braking) {
+          const blend = clamp((BRAKE_SETTLE_SPEED - speedOf(s)) / (BRAKE_SETTLE_SPEED - 0.5), 0, 1)
+          const lateralStep = BRAKE_SETTLE_DECEL * blend * Math.abs(throttle) * gripMult * h
+          s.vy -= clamp(s.vy, -lateralStep, lateralStep)
+        }
+      }
+    } else if (this.lowSpeedControls) {
+      // Versions 1-3, kept exactly so their recorded laps still replay.
       // At rest the lateral force fade leaves no tyre torque to settle yaw.
       // Blend the damping out before the car can sustain a powered slide.
       const rest = clamp(1 - speedOf(s) / 0.5, 0, 1)
       if (rest > 0) {
-    if (this.lowSpeedControls === CURRENT_LOW_SPEED_CONTROLS && braking) {
-      // Close the gap left by the tyre force fade so the brakes can hold a stopped car.
-      const blend = clamp((BRAKE_SETTLE_SPEED - speedOf(s)) / (BRAKE_SETTLE_SPEED - 0.5), 0, 1)
-      const lateralStep = BRAKE_SETTLE_DECEL * blend * Math.abs(throttle) * gripMult * h
-      s.vy -= clamp(s.vy, -lateralStep, lateralStep)
-    }
-
+        if (this.lowSpeedControls === 3 && braking) {
+          // Close the gap left by the tyre force fade so the brakes can hold a stopped car.
+          const blend = clamp((BRAKE_SETTLE_SPEED - speedOf(s)) / (BRAKE_SETTLE_SPEED - 0.5), 0, 1)
+          const lateralStep = BRAKE_SETTLE_DECEL * blend * Math.abs(throttle) * gripMult * h
+          s.vy -= clamp(s.vy, -lateralStep, lateralStep)
+        }
         s.r *= Math.exp(-20 * rest * h)
         if (Math.abs(s.r) < 1e-4) s.r = 0
       }

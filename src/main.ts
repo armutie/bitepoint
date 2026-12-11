@@ -25,7 +25,7 @@ import {
 import { loadManifest, loadTrack, type Track, type TrackManifestEntry } from './core/track'
 import { bakedToLine, loadBakedLine } from './core/bakedLines'
 import { beginQualifyingLap, eventKey, QualifyingIntro, qualifyOpponents, qualifyingGrid, RaceEvent } from './core/qualifying'
-import type { RacingLine } from './core/racingLine'
+import { lineFromOffsets, type RacingLine } from './core/racingLine'
 import { LineFollower, referenceLapDetail } from './core/referenceDriver'
 import {
   difficultyByName, MAX_OPPONENTS, MAX_RACE_LAPS, RaceSession,
@@ -395,6 +395,13 @@ async function boot(): Promise<void> {
   let running = false
   let weekend: RaceEvent | null = null
   let qualifying: { event: RaceEvent; aiTimes: (number | null)[]; intro: QualifyingIntro | null } | null = null
+  /**
+   * Time trial's run-up: the same rolling start as qualifying, so the first
+   * timed lap is as fast as every later one instead of starting from the grid
+   * a few metres behind the line. Null outside time trial.
+   */
+  let runUp: { shape: RacingLine; intro: QualifyingIntro | null } | null = null
+  const startIntro = (): QualifyingIntro | null => qualifying?.intro ?? runUp?.intro ?? null
   let finishState: 'none' | 'flag' | 'results' = 'none'
   let flagTicks = 0
   /** Completed laps in this visit to the circuit, including invalid ones. */
@@ -707,6 +714,7 @@ async function boot(): Promise<void> {
     driveCapture?.finish('new-session')
     running = false
     qualifying = null
+    runUp = null
     if (finishState === 'results') paused = true
     finishState = 'none'
     finish.hide()
@@ -804,6 +812,15 @@ async function boot(): Promise<void> {
     if (qualifyingShape && qualifying) {
       beginQualifyingLap(sim, qualifyingShape)
       qualifying.intro = new QualifyingIntro(sim, qualifyingShape)
+    }
+    if (sel.mode === 'time') {
+      // The baked line where there is one; otherwise the centreline, which is
+      // a few milliseconds to build and plenty for a 90 km/h run-up.
+      const baked = await loadBakedLine(sel.trackId, sel.preset)
+      const shape = (baked ? bakedToLine(baked, loaded, p, 1.0) : null)
+        ?? lineFromOffsets(loaded, p, new Float64Array(Math.max(32, Math.round(loaded.length / 3))))
+      runUp = { shape, intro: null }
+      beginRunUp()
     }
     tcLevel = tcFor(sel.easy)
     tcBite = 0
@@ -935,6 +952,7 @@ async function boot(): Promise<void> {
     }
     driveCapture?.finish('restart')
     sim.reset()
+    beginRunUp()
     startTelemetry()
     loop.resumeSimulation(true)
     prevState = { ...sim.car.s }
@@ -967,6 +985,13 @@ async function boot(): Promise<void> {
     // replay's worth of physics off the frame you crossed the line on.
     refreshAttractLine()
     menu.showMain()
+  }
+
+  /** Put the time-trial car back at the start of its run-up, lights and all. */
+  function beginRunUp(): void {
+    if (!runUp || !sim) return
+    beginQualifyingLap(sim, runUp.shape)
+    runUp.intro = new QualifyingIntro(sim, runUp.shape)
   }
 
   function completeQualifying(lap: CompletedLap | null): void {
@@ -1236,7 +1261,7 @@ async function boot(): Promise<void> {
       // otherwise untouched — same physics, same timing, same recording. Called
       // exactly once a tick, because `next` advances its own place on the line.
       let controls
-      const introControls = qualifying?.intro?.next()
+      const introControls = startIntro()?.next()
       if (introControls) {
         controls = { steer: introControls.steer, throttle: introControls.pedal,
           pedalIntent: Math.sign(introControls.pedal) }
@@ -1469,13 +1494,14 @@ async function boot(): Promise<void> {
         //
         // `lastThrottle` is the signed pedal the controller returned: positive
         // is throttle, negative is brake, exactly as `pedalFor` produces it.
-        const pedals = watcher || qualifying?.intro?.active
+        const intro = startIntro()
+        const pedals = watcher || intro?.active
           ? { throttle: Math.max(0, lastThrottle), brake: Math.max(0, -lastThrottle) }
           : input.pedals
         hud.update({
           qualifying: qualifying !== null,
-          ...(qualifying?.intro ? { qualifyingIntro: {
-            active: qualifying.intro.active, lights: qualifying.intro.lights, hint: qualifying.intro.hint,
+          ...(intro ? { qualifyingIntro: {
+            active: intro.active, lights: intro.lights, hint: intro.hint,
           } } : {}),
           ...(race ? { trackLimits: race.race.trackLimits[race.playerSlot]! } : {}),
           proximity: race && renderer.rig.mode !== 'topDown'
