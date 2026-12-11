@@ -2771,6 +2771,8 @@ const CONTROL_GROUPS = [
       ['Mouse', 'Steer'],
       ['W / ↑', 'Throttle'],
       ['S / ↓', 'Brake'],
+      ['Hold S', 'Reverse, from a stop'],
+      ['Q in 1st', 'Reverse, manual'],
     ],
   },
   {

@@ -171,3 +171,53 @@ describe('version 4 settling after a slide', () => {
     expect(speedOf(car.s)).toBeGreaterThan(0.3)
   })
 })
+
+describe('manual reverse', () => {
+  const shift = (car: Car, ticks: number, pedal: number, request = 0): void => {
+    for (let tick = 0; tick < ticks; tick++) car.step(0, pedal, DT, 10, 1, 1, tick === 0 ? request : 0)
+  }
+
+  it('selects reverse with a downshift from first at a standstill and drives back on the brake pedal', () => {
+    const car = carAt()
+    car.manual = true
+    shift(car, 1, 0, -1)
+    expect(reverseSelected(car.s)).toBe(true)
+    expect(car.s.gear).toBe(0)
+    shift(car, 120, -1)
+    expect(car.s.vx).toBeLessThan(-2)
+    // The throttle brakes a car rolling backwards, then leaves reverse and drives on.
+    shift(car, 10, 1)
+    expect(car.s.vx).toBeLessThan(0)
+    expect(reverseSelected(car.s)).toBe(true)
+    shift(car, 300, 1)
+    expect(reverseSelected(car.s)).toBe(false)
+    expect(car.s.vx).toBeGreaterThan(2)
+  })
+
+  it('leaves reverse on an upshift', () => {
+    const car = carAt()
+    car.manual = true
+    shift(car, 1, 0, -1)
+    expect(reverseSelected(car.s)).toBe(true)
+    shift(car, 1, 0, 1)
+    expect(reverseSelected(car.s)).toBe(false)
+    expect(car.s.gear).toBe(0)
+  })
+
+  it('refuses reverse while moving', () => {
+    const car = carAt(5)
+    car.manual = true
+    shift(car, 1, 0, -1)
+    expect(reverseSelected(car.s)).toBe(false)
+  })
+
+  it('leaves version 3 manual laps without reverse', () => {
+    const car = carAt()
+    car.manual = true
+    car.lowSpeedControls = 3
+    shift(car, 1, 0, -1)
+    shift(car, 120, -1)
+    expect(reverseSelected(car.s)).toBe(false)
+    expect(car.s.vx).toBe(0)
+  })
+})

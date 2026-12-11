@@ -296,7 +296,27 @@ export class Car {
     this.absCut = 0
 
     let reversing = false
-    if (this.lowSpeedControls) {
+    if (this.manual && lowSpeedAtLeast(this.lowSpeedControls, 4)) {
+      // Manual reverse (version 4; before it a manual car had none at all): a
+      // downshift from first at a standstill selects it; an upshift, or the
+      // throttle once the car is stopped, leaves it. In reverse the brake pedal
+      // drives backwards, as in automatic, and the throttle brakes a car that
+      // is still rolling backwards. Leaving on the throttle means a stray
+      // downshift on the grid can never strand the car in a gear that ignores it.
+      const selected = reverseSelected(s)
+      if (shiftRequest < 0 && !selected && s.gear === 0 && s.shiftTimer <= 0 && speedOf(s) <= STOP_SPEED) {
+        s.reverseHold = REVERSE_HOLD_SECONDS + 1
+        shiftRequest = 0
+      } else if (shiftRequest > 0 && selected) {
+        s.reverseHold = 0
+        shiftRequest = 0
+      }
+      if (reverseSelected(s)) {
+        if (shiftRequest < 0) shiftRequest = 0
+        if (throttle > 0 && s.vx >= -STOP_SPEED) s.reverseHold = 0
+        else reversing = throttle < 0
+      }
+    } else if (this.lowSpeedControls) {
       const selected = reverseSelected(s)
       const keepWhileCoasting = this.lowSpeedControls !== true && selected
       if (this.manual || throttle > 0 || s.vx > STOP_SPEED || (throttle === 0 && !keepWhileCoasting)) {
