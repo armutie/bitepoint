@@ -1,10 +1,11 @@
 /**
  * Corner marking, for tuning the racing guide against what a driver calls a
- * corner. Drive round and press C at the apex of each corner; Backspace undoes
- * the last mark; Shift+C copies the marks for the circuit to the clipboard.
+ * corner. Drive round and press D at the apex of each corner; Backspace undoes
+ * the last mark; Shift+D copies the marks for the circuit to the clipboard.
  * Marks are kept per circuit in localStorage, so a second lap can add to them.
  *
- * On in development builds, or anywhere with `?marks` in the URL.
+ * D steers right with keyboard steering, so this is for mouse steering. On in
+ * development builds, or anywhere with `?marks` in the URL.
  */
 
 export interface CornerMarkCar {
@@ -59,7 +60,7 @@ export function installCornerMarks(car: () => CornerMarkCar | null): void {
 
   window.addEventListener('keydown', (e) => {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
-    if (e.code !== 'KeyC' && e.code !== 'Backspace') return
+    if (e.code !== 'KeyD' && e.code !== 'Backspace') return
     const target = e.target as HTMLElement | null
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
     const c = car()
