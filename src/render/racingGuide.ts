@@ -58,6 +58,8 @@ const SLACK = 1.03
 const ENVELOPE_BRAKE = 0.85
 /** Red starts this many tiles (12 m, ~0.2 s at speed) before the reference began slowing. */
 const LEAD = 3
+/** Share of the reference's hardest braking in a corner that the plan asks for. */
+const CORNER_BRAKE = 0.85
 
 const GREEN = new THREE.Color(0x3ee08a)
 const AMBER = new THREE.Color(0xffb627)
@@ -162,22 +164,33 @@ export function guideEnvelopes(
     // Two tiles either side too, so a corner is a short plateau, not a pinpoint.
     if (lowest) for (let d = -2; d <= 2; d++) { const j = ((i + d) % n + n) % n; cap[j] = Math.min(cap[j]!, at(i) * SLACK) }
   }
-  // The reference lap is proof of what is possible, and no more: wherever it
-  // was slowing for a corner (from a speed peak to the next trough, a drop of
-  // over 4 m/s), the plan may not be faster than it was. Physics alone, with
-  // peak braking and no allowance for braking while turning, said you could
-  // brake far later than the reference did, and missed whole corners.
+  // The reference lap is the proof of what works, corner by corner. For
+  // each stretch where it slowed (a speed peak to the next trough, a drop of
+  // over 4 m/s): the plan ends at its corner speed, and before that brakes at
+  // the hardest rate the reference itself reached in that corner (less a
+  // margin), never faster than the reference was. Physics alone (peak braking
+  // everywhere, nothing for braking while turning) braked far too late; copying
+  // the reference's speed tile by tile asked for hard braking all along a
+  // corner it only eased into, so the red sat just ahead the whole way in.
   const anchor = new Float64Array(n).fill(Infinity)
+  const rate = new Float64Array(n).fill(Infinity)
+  const wrap = (k: number): number => ((k % n) + n) % n
   for (let i = 0; i < n; i++) {
     if (!(at(i) >= at(i - 1) && at(i) > at(i + 1))) continue
     let j = i
     while (j - i < n && at(j + 1) <= at(j)) j++
     if (at(i) - at(j) < 4) continue
+    let hardest = 0
+    for (let k = i; k + 2 <= j; k++) hardest = Math.max(hardest, (at(k) ** 2 - at(k + 2) ** 2) / (2 * 2 * STEP))
+    const a = Math.max(coast(at(j)) + 1, hardest * CORNER_BRAKE)
     // LEAD tiles early: time to see the red and get on the brakes.
     for (let k = i; k <= j; k++) {
-      const q = (((k - LEAD) % n) + n) % n
-      anchor[q] = Math.min(anchor[q]!, at(k))
+      const q = wrap(k - LEAD)
+      const hard = Math.sqrt(at(j) ** 2 + 2 * a * (j - k) * STEP)
+      anchor[q] = Math.min(anchor[q]!, Math.max(at(k), hard))
     }
+    // The same rate for anyone arriving faster than the reference.
+    for (let k = i - LEAD - 40; k <= j - LEAD; k++) rate[wrap(k)] = Math.min(rate[wrap(k)]!, a)
   }
   for (let i = 0; i < n; i++) cap[i] = Math.min(cap[i]!, anchor[i]!)
   let start = 0
@@ -187,7 +200,8 @@ export function guideEnvelopes(
   // Backwards from the slowest corner, twice round so the wrap settles.
   for (let step = 0; step <= 2 * n; step++) {
     const i = ((start - step) % n + n) % n
-    const slow = refCue[i] === 0.5 ? coast(p) : Math.max(1, brake(p)) * ENVELOPE_BRAKE
+    const slow = rate[i] !== Infinity ? rate[i]!
+      : refCue[i] === 0.5 ? coast(p) : Math.max(1, brake(p)) * ENVELOPE_BRAKE
     p = Math.min(cap[i]!, p === Infinity ? Infinity : Math.sqrt(p * p + 2 * slow * STEP))
     c = Math.min(cap[i]!, c === Infinity ? Infinity : Math.sqrt(c * c + 2 * coast(c) * STEP))
     plan[i] = p
@@ -212,7 +226,10 @@ export function zoneCue(
   speed: number, coast: (v: number) => number, out: Float32Array,
 ): void {
   const n = env.plan.length
-  // Your speed at each tile if you coast from here.
+  // Your speed at each tile if you coast from here, and take every corner on
+  // the way at its speed: no faster than the plan. Coasting straight through
+  // the first of two corners would show red for the second while you are
+  // still braking for the first, which reads as "keep braking".
   let v = speed
   for (let k = 0; k < count; k++) {
     const i = ((at + first + k) % n + n) % n
@@ -224,6 +241,7 @@ export function zoneCue(
       else if (v >= env.plan[i]!) c = 1
     }
     out[k] = c
+    if (v > env.plan[i]!) v = env.plan[i]!
   }
 }
 

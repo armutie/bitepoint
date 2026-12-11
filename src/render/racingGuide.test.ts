@@ -111,7 +111,7 @@ describe('baked guide lines', () => {
     for (const id of RELEASED_TRACKS) expect(files.some((f) => f.startsWith(id + '.'))).toBe(true)
   })
 
-  it.each(files)('%s: at the reference speed, red by the time it started braking for every corner', (file) => {
+  it.each(files)('%s: a driver who obeys the guide makes every corner, without braking far too early', (file) => {
     const f = JSON.parse(readFileSync(`${pub}lines/${file}`, 'utf-8')) as GuideLineFile
     const p = handlingPreset(f.preset as PresetName)
     const tiles = guideTiles(guidePathOf(f))
@@ -120,26 +120,28 @@ describe('baked guide lines', () => {
     const coast = (v: number): number => (p.dragCoef * v * v + p.rollingResistance) / p.mass
     const ref = referenceCue(tiles, coast)
     const env = guideEnvelopes(tiles, ref.cue, brake, coast)
-    const n = tiles.length, out = new Float32Array(1)
+    const n = tiles.length, out = new Float32Array(50)
     const sp = (i: number): number => tiles[((i % n) + n) % n]!.speed
+    // Drive two laps: brake hard (90% of the car's braking) on red just ahead,
+    // coast on amber, otherwise accelerate, up to 5% over the reference.
+    const at = new Float64Array(n)
+    let v = sp(0)
+    for (let s = 0; s < 2 * n; s++) {
+      const i = s % n
+      zoneCue(env, ref.cue, i, 0, 50, v, coast, out)
+      if (s >= n) at[i] = v
+      if (out[0] === 1 || out[1] === 1) v = Math.sqrt(Math.max(0, v * v - 2 * brake(v) * 0.9 * 4))
+      else if (out[0] === 0.5) v = Math.sqrt(Math.max(0, v * v - 2 * coast(v) * 4))
+      else v = Math.min(sp(i + 1) * 1.05, Math.sqrt(v * v + 2 * 8 * 4))
+    }
     let corners = 0
     for (let i = 0; i < n; i++) {
-      if (!(sp(i) >= sp(i - 1) && sp(i) > sp(i + 1))) continue
-      let j = i
-      while (sp(j + 1) <= sp(j)) j++
-      if (sp(i) - sp(j) < 8) continue // a corner, not a lift
-      // Where the reference started braking; a stretch it only coasted is not a corner.
-      let b = i
-      while (b <= j && ref.cue[b % n] !== 1) b++
-      if (b > j) continue
+      let low = true
+      for (let d = 1; d <= 8; d++) if (sp(i + d) < sp(i) || sp(i - d) <= sp(i)) low = false
+      if (!low || Math.max(sp(i - 20), sp(i - 10)) - sp(i) < 8) continue
       corners++
-      // Looking two tiles ahead while driving at the reference's speed.
-      let red = false
-      for (let k = b - 20; k <= b && !red; k++) {
-        zoneCue(env, ref.cue, k - 2, 2, 1, sp(k - 2), coast, out)
-        red = out[0] === 1
-      }
-      expect(red, `corner braking from ${(b % n) * 4} m`).toBe(true)
+      expect(at[i], `corner at ${i * 4} m`).toBeLessThanOrEqual(sp(i) * 1.06)
+      expect(at[i], `corner at ${i * 4} m`).toBeGreaterThan(sp(i) * 0.85)
     }
     expect(corners).toBeGreaterThan(3)
   })
