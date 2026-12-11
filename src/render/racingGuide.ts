@@ -240,9 +240,9 @@ export class RacingGuide {
     this.shown = new Float32Array(this.tiles.length)
     this.heights = Float32Array.from(this.tiles, (t) => height(t.x, t.y))
     this.ref = referenceZones(this.tiles, brake, coast)
-    // Short along the line (local +x after the yaw), wide across it, like
-    // rungs: they read as a line at a distance without filling the road.
-    const geometry = new THREE.BoxGeometry(0.8, 0.03, 1.7)
+    // Long along the line (local +x after the yaw). Tried as wide, short
+    // rungs: too wide and too stubby; this size reads best, raised in red.
+    const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.95)
     this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(WINDOW), 1)
     geometry.setAttribute('aAlpha', this.alpha)
     const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })
