@@ -1,5 +1,5 @@
 /**
- * Bake the easy-mode racing line from real laps.
+ * Bake the racing line from real laps.
  *
  * Run with:  npx tsx src/dev/bakeGuideLines.ts <ghost.json>...
  *

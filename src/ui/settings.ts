@@ -55,7 +55,7 @@ export interface Settings {
    * The recording carries it, so a manual lap replays as one.
    */
   gearbox: 'auto' | 'manual'
-  /** Easy mode's racing line: tiles on the road that also cue braking. Easy mode only. */
+  /** The racing line: tiles on the road that also cue braking. Time trial, any mode. */
   racingLine: boolean
   /**
    * Where the traction-control rotary was left, 0 = off.

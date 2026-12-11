@@ -1,5 +1,5 @@
 /**
- * The easy-mode racing line, as baked from a fast driven lap by
+ * The racing line, as baked from a fast driven lap by
  * `src/dev/bakeGuideLines.ts`: points every ~3 m along the driven path, with
  * the speed carried at each.
  */

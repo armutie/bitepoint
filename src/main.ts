@@ -829,10 +829,10 @@ async function boot(): Promise<void> {
         ?? lineFromOffsets(loaded, p, new Float64Array(Math.max(32, Math.round(loaded.length / 3))))
       runUp = { shape, intro: null }
       beginRunUp()
-      // Easy mode's racing line: a fast driven lap where one is baked for this
+      // The racing line, in any mode: a fast driven lap where one is baked for this
       // car, since its corner speeds are ones a person actually carried; the
       // AI's line just under its limit otherwise.
-      if (sel.easy && settings.racingLine) {
+      if (settings.racingLine) {
         const driven = await loadGuideLine(sel.trackId, sel.preset)
         const model = brakingOf(shape)
         const measured = driven?.braking

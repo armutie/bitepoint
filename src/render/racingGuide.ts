@@ -1,5 +1,5 @@
 /**
- * The racing line for easy mode: tiles on the road that show where to drive,
+ * The racing line: tiles on the road that show where to drive,
  * and a braking zone before each corner, amber then red.
  *
  * The zones copy how the reference lap (the fastest driven lap on the
