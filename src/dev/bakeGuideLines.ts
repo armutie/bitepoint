@@ -58,9 +58,19 @@ for (const file of process.argv.slice(2)) {
   }
   const sx = smooth(x, 3), sy = smooth(y, 3), sv = smooth(v, 2)
   const r = (a: Float64Array, d: number) => Array.from(a, (q) => Number(q.toFixed(d)))
+  // Hardest braking reached in each 10 m/s band, over a 5-tick difference so
+  // one noisy tick cannot set it.
+  const best = new Map<number, number>()
+  for (let i = 5; i < poses; i++) {
+    const v0 = Math.abs(path[(i - 5) * STRIDE + 4]!), v1 = Math.abs(path[i * STRIDE + 4]!)
+    const a = (v0 - v1) * 12, band = Math.floor(v1 / 10)
+    if (a > 5) best.set(band, Math.max(best.get(band) ?? 0, a))
+  }
+  const bands = [...best.keys()].sort((p, q) => p - q)
+  const braking = { v: bands.map((b) => b * 10 + 5), a: bands.map((b) => Number(best.get(b)!.toFixed(2))) }
   const baked: GuideLineFile = {
     version: GUIDE_LINE_VERSION, trackId: lap.trackId, preset: lap.preset,
-    lapTime: Number(lap.time.toFixed(3)), x: r(sx, 2), y: r(sy, 2), speed: r(sv, 2),
+    lapTime: Number(lap.time.toFixed(3)), x: r(sx, 2), y: r(sy, 2), speed: r(sv, 2), braking,
   }
   writeFileSync(out + guideLinePath(lap.trackId, lap.preset), JSON.stringify(baked))
   let min = Infinity

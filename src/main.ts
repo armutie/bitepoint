@@ -828,7 +828,17 @@ async function boot(): Promise<void> {
       // AI's line just under its limit otherwise.
       if (sel.easy && settings.racingLine) {
         const driven = await loadGuideLine(sel.trackId, sel.preset)
-        guide = { line: driven ?? atCommitment(shape, p, 0.97), brake: brakingOf(shape) }
+        const model = brakingOf(shape)
+        const measured = driven?.braking
+        // The harder of the tyre model and the braking the reference lap reached,
+        // which includes drag: at speed that is most of the difference.
+        const brake = measured && measured.v.length > 1 ? (v: number): number => {
+          let i = 1
+          while (i < measured.v.length - 1 && measured.v[i]! < v) i++
+          const t = Math.min(1, Math.max(0, (v - measured.v[i - 1]!) / (measured.v[i]! - measured.v[i - 1]!)))
+          return Math.max(model(v), measured.a[i - 1]! + (measured.a[i]! - measured.a[i - 1]!) * t)
+        } : model
+        guide = { line: driven ?? atCommitment(shape, p, 0.97), brake }
       }
     }
     tcLevel = tcFor(sel.easy)

@@ -4,81 +4,78 @@ import { describe, expect, it } from 'vitest'
 import { guidePathOf, type GuideLineFile } from '../core/guideLine'
 import { Track, type TrackData } from '../core/track'
 import { RELEASED_TRACKS } from '../shared/released'
-import { brakingEnvelope, guideTiles, zoneCue, type GuideTile } from './racingGuide'
+import { brakingEnvelope, guideTiles, referenceCue, zoneCue, type GuideTile } from './racingGuide'
 
-/** A straight 400 m long into a 25 m/s corner, then a straight again. */
-function straightIntoCorner(): GuideTile[] {
+/**
+ * A reference lap down a 1.2 km straight: 80 m/s, brake hard at 30 m/s² from
+ * 400 m, then coast at 4 m/s² to a 25 m/s corner at ~500 m, then accelerate away.
+ */
+function referenceLap(): GuideTile[] {
   const n = 300
   const x = new Float64Array(n), y = new Float64Array(n), dist = new Float64Array(n), speed = new Float64Array(n)
+  for (let i = 0; i < n; i++) { x[i] = i * 4; dist[i] = i * 4 }
+  let v = 80
   for (let i = 0; i < n; i++) {
-    x[i] = i * 4; dist[i] = i * 4
-    speed[i] = i >= 100 && i < 110 ? 25 : 80
+    const s = i * 4
+    if (s < 400) v = 80
+    else if (v > 32) v = Math.sqrt(Math.max(0, v * v - 2 * 30 * 4))
+    else if (v > 25) v = Math.sqrt(Math.max(25 * 25, v * v - 2 * 4 * 4))
+    else if (s > 520) v = Math.min(80, Math.sqrt(v * v + 2 * 8 * 4))
+    speed[i] = v
   }
   return guideTiles({ x, y, dist, speed, total: n * 4 })
 }
 
 describe('racing guide braking zones', () => {
   const brake = (): number => 30
-  const out = new Float32Array(60)
-  const zone = (tiles: GuideTile[], at: number, carry: number): number[] => {
+  const out = new Float32Array(150)
+  const show = (tiles: GuideTile[], at: number, speed: number): number[] => {
     const { env, falling } = brakingEnvelope(tiles, brake)
-    zoneCue(env, falling, at, 0, 60, carry, out)
+    zoneCue(referenceCue(tiles), env, falling, at, 0, 150, speed, out)
     return Array.from(out)
   }
-  const reds = (cues: number[], at: number): number[] => cues.flatMap((c, k) => c >= 1 ? [at + k] : [])
+  const firstOf = (c: number[], value: number): number => c.findIndex((x) => x === value)
 
-  it('shows no zone for a driver already slow enough', () => {
-    for (const c of zone(straightIntoCorner(), 60, 22)) expect(c).toBeLessThan(0.5)
+  it('copies the reference: red where it braked, then amber where it coasted, then green', () => {
+    const c = show(referenceLap(), 0, 80)
+    const red = firstOf(c, 1), amber = c.findIndex((x, k) => k > red && x === 0.5)
+    expect(red).toBeGreaterThan(95)
+    expect(red).toBeLessThan(104) // the reference started braking at tile 100
+    expect(amber).toBeGreaterThan(red)
+    // Every tile between the first red and the first amber is red: one block.
+    expect(c.slice(red, amber).every((x) => x === 1)).toBe(true)
+    // Green again once the reference is back on the power.
+    expect(c.slice(amber).some((x) => x === 0)).toBe(true)
   })
 
-  it('marks one red zone ending at the corner, with amber before it', () => {
-    const cues = zone(straightIntoCorner(), 50, 80)
-    const red = reds(cues, 50)
-    expect(red.length).toBeGreaterThan(10)
-    // Contiguous, and it ends at the corner's slowest point (tile 100).
-    expect(red[red.length - 1]! - red[0]! + 1).toBe(red.length)
-    expect(red[red.length - 1]).toBe(100)
-    // Amber just before the red starts; green after the corner.
-    expect(cues[red[0]! - 50 - 1]!).toBeGreaterThan(0)
-    expect(cues[101 - 50]!).toBe(0)
+  it('starts the red earlier for a driver faster than the reference', () => {
+    const tiles = referenceLap()
+    // Same straight, but at 90 instead of 80.
+    expect(firstOf(show(tiles, 0, 90), 1)).toBeLessThan(firstOf(show(tiles, 0, 80), 1))
   })
 
-  it('starts the zone earlier the faster you come', () => {
-    const fast = reds(zone(straightIntoCorner(), 40, 80), 40)[0]!
-    const slower = reds(zone(straightIntoCorner(), 40, 60), 40)[0]!
-    expect(fast).toBeLessThan(slower)
+  it('goes green once you are already at the corner speed', () => {
+    const c = show(referenceLap(), 90, 25)
+    expect(c.every((x) => x === 0)).toBe(true)
   })
 
-  it('holds still while you brake through it, however you brake', () => {
-    // Drive in at 80, brake at the first red tile with a stab-and-release
-    // pattern. The guide latches the speed it saw when braking began, so
-    // every red tile still ahead stays red until the car passes it.
-    const tiles = straightIntoCorner()
-    const guide = { latched: null as number | null }
-    const { env, falling } = brakingEnvelope(tiles, brake)
-    let s = 0, v = 80, t = 0
-    let zoneAtOnset: number[] | null = null
-    while (s < 400) {
-      const at = Math.floor(s / 4)
-      const braking = zoneAtOnset !== null && Math.floor(t * 4) % 2 === 0 // on, off, on, off...
-      if (braking && guide.latched === null) guide.latched = v
-      zoneCue(env, falling, at, 0, 60, guide.latched ?? v, out)
-      const red = reds(Array.from(out), at)
-      if (zoneAtOnset === null && red[0] === at + 2) zoneAtOnset = red
-      if (zoneAtOnset) {
-        // Exactly the onset zone, minus the tiles already driven over.
-        expect(red).toEqual(zoneAtOnset.filter((i) => i >= at))
+  it('holds still while you brake through it', () => {
+    // Follow the reference's own speed into the corner; every tile still
+    // ahead keeps the colour it had when braking began.
+    const tiles = referenceLap()
+    const atStart = show(tiles, 95, 80)
+    for (let at = 96; at < 118; at++) {
+      const now = show(tiles, at, tiles[at]!.speed)
+      for (let k = 0; k + at < 125; k++) {
+        if (tiles[at + k]!.speed <= 25 * 1.03) continue
+        expect(now[k]).toBe(atStart[k + at - 95])
       }
-      if (braking) v = Math.max(25, v - 30 / 60)
-      if (zoneAtOnset) t += 1 / 60
-      s += v / 60
     }
-    expect(zoneAtOnset).not.toBeNull()
   })
 
   it('wraps round the lap', () => {
-    const tiles = straightIntoCorner()
-    expect(zone(tiles, tiles.length - 3, 40).every((c) => Number.isFinite(c))).toBe(true)
+    const tiles = referenceLap()
+    expect(show(tiles, tiles.length - 3, 40).every((c) => Number.isFinite(c))).toBe(true)
   })
 })
 
