@@ -56,6 +56,8 @@ const SLACK = 1.03
  * gets you down a little before the zone ends.
  */
 const ENVELOPE_BRAKE = 0.85
+/** Red starts this many tiles (12 m, ~0.2 s at speed) before the reference began slowing. */
+const LEAD = 3
 
 const GREEN = new THREE.Color(0x3ee08a)
 const AMBER = new THREE.Color(0xffb627)
@@ -160,6 +162,24 @@ export function guideEnvelopes(
     // Two tiles either side too, so a corner is a short plateau, not a pinpoint.
     if (lowest) for (let d = -2; d <= 2; d++) { const j = ((i + d) % n + n) % n; cap[j] = Math.min(cap[j]!, at(i) * SLACK) }
   }
+  // The reference lap is proof of what is possible, and no more: wherever it
+  // was slowing for a corner (from a speed peak to the next trough, a drop of
+  // over 4 m/s), the plan may not be faster than it was. Physics alone, with
+  // peak braking and no allowance for braking while turning, said you could
+  // brake far later than the reference did, and missed whole corners.
+  const anchor = new Float64Array(n).fill(Infinity)
+  for (let i = 0; i < n; i++) {
+    if (!(at(i) >= at(i - 1) && at(i) > at(i + 1))) continue
+    let j = i
+    while (j - i < n && at(j + 1) <= at(j)) j++
+    if (at(i) - at(j) < 4) continue
+    // LEAD tiles early: time to see the red and get on the brakes.
+    for (let k = i; k <= j; k++) {
+      const q = (((k - LEAD) % n) + n) % n
+      anchor[q] = Math.min(anchor[q]!, at(k))
+    }
+  }
+  for (let i = 0; i < n; i++) cap[i] = Math.min(cap[i]!, anchor[i]!)
   let start = 0
   for (let i = 1; i < n; i++) if (cap[i]! < cap[start]!) start = i
   const plan = new Float64Array(n), coastOnly = new Float64Array(n)

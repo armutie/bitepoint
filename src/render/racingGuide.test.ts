@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { handlingPreset, type PresetName } from '../core/carParams'
 import { guidePathOf, type GuideLineFile } from '../core/guideLine'
 import { Track, type TrackData } from '../core/track'
 import { RELEASED_TRACKS } from '../shared/released'
@@ -108,6 +109,39 @@ describe('baked guide lines', () => {
 
   it('exist for every released circuit', () => {
     for (const id of RELEASED_TRACKS) expect(files.some((f) => f.startsWith(id + '.'))).toBe(true)
+  })
+
+  it.each(files)('%s: at the reference speed, red by the time it started braking for every corner', (file) => {
+    const f = JSON.parse(readFileSync(`${pub}lines/${file}`, 'utf-8')) as GuideLineFile
+    const p = handlingPreset(f.preset as PresetName)
+    const tiles = guideTiles(guidePathOf(f))
+    const m = f.braking!
+    const brake = (v: number): number => { let i = 0; while (i < m.v.length - 1 && m.v[i]! < v) i++; return m.a[i]! }
+    const coast = (v: number): number => (p.dragCoef * v * v + p.rollingResistance) / p.mass
+    const ref = referenceCue(tiles, coast)
+    const env = guideEnvelopes(tiles, ref.cue, brake, coast)
+    const n = tiles.length, out = new Float32Array(1)
+    const sp = (i: number): number => tiles[((i % n) + n) % n]!.speed
+    let corners = 0
+    for (let i = 0; i < n; i++) {
+      if (!(sp(i) >= sp(i - 1) && sp(i) > sp(i + 1))) continue
+      let j = i
+      while (sp(j + 1) <= sp(j)) j++
+      if (sp(i) - sp(j) < 8) continue // a corner, not a lift
+      // Where the reference started braking; a stretch it only coasted is not a corner.
+      let b = i
+      while (b <= j && ref.cue[b % n] !== 1) b++
+      if (b > j) continue
+      corners++
+      // Looking two tiles ahead while driving at the reference's speed.
+      let red = false
+      for (let k = b - 20; k <= b && !red; k++) {
+        zoneCue(env, ref.cue, k - 2, 2, 1, sp(k - 2), coast, out)
+        red = out[0] === 1
+      }
+      expect(red, `corner braking from ${(b % n) * 4} m`).toBe(true)
+    }
+    expect(corners).toBeGreaterThan(3)
   })
 
   it.each(files)('%s stays on the road and closes its loop', (file) => {
