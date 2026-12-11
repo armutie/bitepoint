@@ -12,6 +12,7 @@
  * centreline is never drawn at all — the car is not on it.
  */
 import type { Track } from '../core/track'
+import { trackTurns } from '../core/turns'
 
 const NS = 'http://www.w3.org/2000/svg'
 
@@ -137,10 +138,50 @@ export function buildHudMap(track: Track): HudMap {
   }
   const sectorNames = ['1', '2', '3']
 
+  // "Turn 3" in the bottom-left corner of the map's square while you are
+  // coming up to that turn, fading in from 150 m before its apex and out 40 m
+  // after; blank on a straight. It stays put rather than following the turn
+  // round the map: a caption, not a pointer. It lives in screen space (not the
+  // flipped group, or the text would be upside down). Which turn you are at
+  // comes from your distance round the lap, not the straight-line distance, so
+  // a part of the circuit that runs alongside another never labels the wrong one.
+  const turns = trackTurns(track)
+  const label = document.createElementNS(NS, 'text')
+  label.setAttribute('class', 'hud-map-turn-label')
+  // 15 screen pixels on the full-size 172 px map.
+  label.setAttribute('font-size', String(((span + pad * 2) * 15) / 172))
+  label.setAttribute('data-shown', '0')
+  // Bottom-left of the viewBox, a little in from the edge.
+  label.setAttribute('x', String(cx - span / 2 - pad * 0.6))
+  label.setAttribute('y', String(cy + span / 2 + pad * 0.6))
+  svg.append(label)
+  let shownTurn = -1
+  let lastX = NaN, lastY = NaN
+  const BEFORE = 150, AFTER = 40
+  const updateTurn = (x: number, y: number): void => {
+    if (turns.length === 0 || Math.hypot(x - lastX, y - lastY) < 2) return
+    lastX = x; lastY = y
+    const s = track.project(x, y).s
+    let active = -1
+    for (let k = 0; k < turns.length; k++) {
+      let ahead = turns[k]!.s - s
+      if (ahead < -track.length / 2) ahead += track.length
+      if (ahead > track.length / 2) ahead -= track.length
+      if (ahead <= BEFORE && ahead >= -AFTER) { active = k; break }
+    }
+    if (active === shownTurn) return
+    shownTurn = active
+    // Fade out with the last name still on it; fade in with the new one.
+    label.setAttribute('data-shown', active >= 0 ? '1' : '0')
+    if (active < 0) return
+    label.textContent = `Turn ${turns[active]!.number}`
+  }
+
   return {
     root: svg,
     setCar(x, y, sector) {
       move(car, x, y)
+      updateTurn(x, y)
       // Tinted by the sector you are in, exactly as pygame does, so the map and
       // the pills above it are saying the same thing in the same colours.
       put(car, 'data-sector', sectorNames[sector % 3]!)

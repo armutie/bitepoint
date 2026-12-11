@@ -581,6 +581,20 @@ html, body, #app {
 .hud-map-car[data-sector="1"] { fill: var(--s1); }
 .hud-map-car[data-sector="2"] { fill: var(--s2); }
 .hud-map-car[data-sector="3"] { fill: var(--s3); }
+.hud-map-turn-label {
+  fill: var(--hud-ink);
+  font-weight: 600;
+  text-anchor: start;
+  dominant-baseline: auto;
+  letter-spacing: 0.04em;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.hud-map-turn-label { opacity: 0; transition: opacity 0.6s ease; }
+.hud-map-turn-label[data-shown="1"] { opacity: 1; }
 
 /* --- leaderboard assists: what was switched on, and filtering by it --- */
 .leaderboard-filter {
