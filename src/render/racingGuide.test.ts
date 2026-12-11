@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { guidePathOf, type GuideLineFile } from '../core/guideLine'
 import { Track, type TrackData } from '../core/track'
 import { RELEASED_TRACKS } from '../shared/released'
-import { brakingEnvelope, guideTiles, referenceCue, zoneCue, type GuideTile } from './racingGuide'
+import { defaultCoast, guideEnvelopes, guideTiles, referenceCue, zoneCue, type GuideTile } from './racingGuide'
 
 /**
  * A reference lap down a 1.2 km straight: 80 m/s, brake hard at 30 m/s² from
@@ -29,53 +29,76 @@ function referenceLap(): GuideTile[] {
 describe('racing guide braking zones', () => {
   const brake = (): number => 30
   const out = new Float32Array(150)
-  const show = (tiles: GuideTile[], at: number, speed: number): number[] => {
-    const { env, falling } = brakingEnvelope(tiles, brake)
-    zoneCue(referenceCue(tiles), env, falling, at, 0, 150, speed, out)
+  const tiles = referenceLap()
+  const ref = referenceCue(tiles, defaultCoast)
+  const env = guideEnvelopes(tiles, ref.cue, brake, defaultCoast)
+  const show = (at: number, speed: number): number[] => {
+    zoneCue(env, ref.cue, at, 0, 150, speed, defaultCoast, out)
     return Array.from(out)
   }
-  const firstOf = (c: number[], value: number): number => c.findIndex((x) => x === value)
+  const redTiles = (c: number[], at: number): number[] => c.flatMap((x, k) => x === 1 ? [at + k] : [])
+  const coastOn = (v: number): number => Math.sqrt(Math.max(0, v * v - 2 * defaultCoast(v) * 4))
 
-  it('copies the reference: red where it braked, then amber where it coasted, then green', () => {
-    const c = show(referenceLap(), 0, 80)
-    const red = firstOf(c, 1), amber = c.findIndex((x, k) => k > red && x === 0.5)
-    expect(red).toBeGreaterThan(95)
-    expect(red).toBeLessThan(104) // the reference started braking at tile 100
-    expect(amber).toBeGreaterThan(red)
-    // Every tile between the first red and the first amber is red: one block.
-    expect(c.slice(red, amber).every((x) => x === 1)).toBe(true)
-    // Green again once the reference is back on the power.
-    expect(c.slice(amber).some((x) => x === 0)).toBe(true)
+  it('at the reference brake point at its speed: red, then amber where it coasted, then green', () => {
+    const c = show(99, 80)
+    const red = redTiles(c, 99)
+    expect(red[0]).toBe(99)
+    expect(red[red.length - 1]! - red[0]! + 1).toBe(red.length) // one block
+    const after = c.slice(red.length)
+    const amber = after.findIndex((x) => x === 0.5)
+    expect(amber).toBeGreaterThanOrEqual(0)
+    expect(after.slice(amber).some((x) => x === 0)).toBe(true)
+    expect(c.slice(0, 4)).toEqual([1, 1, 1, 1])
   })
 
-  it('starts the red earlier for a driver faster than the reference', () => {
-    const tiles = referenceLap()
-    // Same straight, but at 90 instead of 80.
-    expect(firstOf(show(tiles, 0, 90), 1)).toBeLessThan(firstOf(show(tiles, 0, 80), 1))
-  })
-
-  it('goes green once you are already at the corner speed', () => {
-    const c = show(referenceLap(), 90, 25)
-    expect(c.every((x) => x === 0)).toBe(true)
-  })
-
-  it('holds still while you brake through it', () => {
-    // Follow the reference's own speed into the corner; every tile still
-    // ahead keeps the colour it had when braking began.
-    const tiles = referenceLap()
-    const atStart = show(tiles, 95, 80)
-    for (let at = 96; at < 118; at++) {
-      const now = show(tiles, at, tiles[at]!.speed)
-      for (let k = 0; k + at < 125; k++) {
-        if (tiles[at + k]!.speed <= 25 * 1.03) continue
-        expect(now[k]).toBe(atStart[k + at - 95])
-      }
+  it('shows no red to a driver who has lifted early enough to coast in', () => {
+    for (const at of [40, 70, 95]) {
+      const c = show(at, env.coast[at]! * 0.99)
+      expect(c.includes(1)).toBe(false)
     }
   })
 
+  it('has no amber warning before the red', () => {
+    for (const [at, v] of [[80, 90], [90, 80], [95, 85]] as const) {
+      const c = show(at, v)
+      const red = c.indexOf(1)
+      expect(red).toBeGreaterThanOrEqual(0)
+      // Before the red: green, or amber only where the reference lap coasted.
+      for (let k = 0; k < red; k++) if (c[k] !== 0) expect(ref.cue[at + k]).toBe(0.5)
+    }
+  })
+
+  it('starts the red earlier the faster you come', () => {
+    expect(redTiles(show(80, 90), 80)[0]!).toBeLessThan(redTiles(show(80, 80), 80)[0]!)
+  })
+
+  it('is all green once you are at the corner speed', () => {
+    expect(show(105, 25).every((x) => x === 0)).toBe(true)
+  })
+
+  it('holds still while you coast', () => {
+    let v = 80
+    const before = show(90, v)
+    for (let at = 91; at < 130; at++) {
+      v = coastOn(v)
+      const now = show(at, v)
+      for (let k = 0; k < 100; k++) expect(now[k]).toBe(before[k + at - 90])
+    }
+  })
+
+  it('only takes red away while you brake hard', () => {
+    let v = 80, prev = redTiles(show(99, v), 99)
+    for (let at = 100; at < 130 && v > 25; at++) {
+      v = Math.max(25, Math.sqrt(Math.max(0, v * v - 2 * 30 * 4)))
+      const now = redTiles(show(at, v), at)
+      for (const i of now) expect(prev).toContain(i)
+      prev = now
+    }
+    expect(prev.length).toBe(0)
+  })
+
   it('wraps round the lap', () => {
-    const tiles = referenceLap()
-    expect(show(tiles, tiles.length - 3, 40).every((c) => Number.isFinite(c))).toBe(true)
+    expect(show(tiles.length - 3, 40).every((c) => Number.isFinite(c))).toBe(true)
   })
 })
 

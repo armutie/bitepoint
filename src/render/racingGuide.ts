@@ -2,24 +2,34 @@
  * The racing line for easy mode: tiles on the road that show where to drive,
  * and a braking zone before each corner, amber then red.
  *
- * The colours copy the reference lap (the fastest driven lap on the circuit,
- * see `bakeGuideLines.ts`): red where it was braking, amber where it was
- * lifting and coasting, green where it was on the power. A fast lap often
- * brakes hard and then coasts to the apex, and the guide shows exactly that
- * pattern, fixed to the road, so it never jumps about while you drive.
+ * Red, lifted off the road, means one thing: be hard on the brakes by here.
+ * Amber means lift and coast (or brake lightly). Green, carry on.
  *
- * Two things adapt to you:
- * - faster into a corner than the reference, and the red starts earlier, as far
- *   back as the physics says (the braking envelope: the fastest you can be at
- *   each tile and still make the corner's minimum, braking at a share of what
- *   the car really does);
- * - already down to the corner's speed, and the rest of that zone goes green:
- *   nothing left to brake for.
+ * Each tile is judged from YOUR speed, assuming you coast from where you are,
+ * since coasting is what the car does with no pedal, so the prediction holds
+ * steady while you do it:
+ * - green if coasting from that tile still gets you to the corner's speed;
+ * - red if, even coasting, you would be there too fast for anything but hard
+ *   braking from there on (the plan envelope: hard braking, then the coast the
+ *   reference lap did at the end of its zone);
+ * - amber only in the reference lap's coast stretch. No amber warning before
+ *   the red: red means brake hard now, and nothing else does.
+ * So lift early and coast in, and if that will do, there is no red. Brake hard
+ * at the red and it runs to where the reference started coasting, then amber;
+ * brake harder than you need and the red ends early.
  *
- * Earlier versions, all computed from your driving alone: judging each tile against the AI's cautious corner
+ * The reference lap (the fastest driven lap on the circuit, see
+ * `bakeGuideLines.ts`) supplies the corner speeds and where its coast began;
+ * the car's real braking (the harder of the tyre model and what that lap
+ * reached, drag included) and its real coasting (drag and rolling resistance)
+ * supply the rest.
+ *
+ * Earlier versions: judging each tile against the AI's cautious corner
  * speeds left red hanging to the bottom of the corner; judging by the braking
  * rate of the moment made a short stab turn the zone green; latching the speed
- * at the start of braking kept red showing after you had slowed right down.
+ * at the start of braking kept red showing after you had slowed right down;
+ * copying the reference lap's colours alone showed hard-braking red to a
+ * driver who had lifted early and would make the corner by coasting.
  *
  * The line itself is a fast driven lap where one is baked (see
  * `bakeGuideLines.ts`), so the corner speeds are ones a person has carried;
@@ -74,54 +84,15 @@ export function guideTiles(line: Pick<GuidePath, 'x' | 'y' | 'dist' | 'speed' | 
   return out
 }
 
-/**
- * The braking envelope at every tile, round the whole lap: the fastest you can
- * be there and still make every corner after it, braking at ENVELOPE_BRAKE of
- * `brake(v)`. Only corner minimums cap it (a tile slowest within 60 m either
- * side); a straight is no limit. Also returns, per tile, whether it is in a
- * braking stretch: the envelope still falling, up to and including the
- * corner's slowest point.
- */
-export function brakingEnvelope(tiles: readonly GuideTile[], brake: (v: number) => number): { env: Float64Array; falling: Uint8Array } {
-  const n = tiles.length
-  const at = (i: number): number => tiles[((i % n) + n) % n]!.speed
-  const cap = new Float64Array(n).fill(Infinity)
-  for (let i = 0; i < n; i++) {
-    let lowest = true
-    for (let d = 1; d <= 15 && lowest; d++) if (at(i + d) < at(i) || at(i - d) <= at(i)) lowest = false
-    // Two tiles either side too, so a corner is a short plateau, not a pinpoint.
-    if (lowest) for (let d = -2; d <= 2; d++) cap[((i + d) % n + n) % n] = Math.min(cap[((i + d) % n + n) % n]!, at(i) * SLACK)
-  }
-  // Backwards from the slowest tile, twice round so the wrap settles.
-  let start = 0
-  for (let i = 1; i < n; i++) if (cap[i]! < cap[start]!) start = i
-  const env = new Float64Array(n).fill(Infinity)
-  let next = Infinity
-  for (let step = 0; step <= 2 * n; step++) {
-    const i = ((start - step) % n + n) % n
-    const reach = next === Infinity ? Infinity
-      : Math.sqrt(next * next + 2 * Math.max(1, brake(next)) * ENVELOPE_BRAKE * STEP)
-    next = Math.min(cap[i]!, reach)
-    env[i] = next
-  }
-  const falling = new Uint8Array(n)
-  for (let i = 0; i < n; i++) {
-    const here = env[i]!, ahead = env[(i + 1) % n]!, behind = env[(i - 1 + n) % n]!
-    if (here === Infinity) continue
-    falling[i] = ahead < here - 1e-6 || behind > here + 1e-6 ? 1 : 0
-  }
-  return { env, falling }
-}
-
-/** Slowing with no pedal at all (drag, rolling, engine): a rough 0.5 g at 200 km/h. */
-const coastDecel = (v: number): number => 2 + 0.0009 * v * v
+/** Slowing with no pedal at all, for tests and when the car is unknown: drag plus rolling, legacy car. */
+export const defaultCoast = (v: number): number => (0.95 * v * v + 120) / 800
 
 /**
  * What the reference lap was doing at each tile: 1 braking, 0.5 lifting or
  * coasting, 0 on the power. And, for each tile in a zone, the slowest speed
  * the reference reaches before the zone ends: the corner speed it is braking for.
  */
-export function referenceCue(tiles: readonly GuideTile[]): { cue: Float32Array; cornerSpeed: Float64Array } {
+export function referenceCue(tiles: readonly GuideTile[], coast: (v: number) => number = defaultCoast): { cue: Float32Array; cornerSpeed: Float64Array } {
   const n = tiles.length
   const raw = new Float32Array(n)
   for (let i = 0; i < n; i++) {
@@ -129,13 +100,23 @@ export function referenceCue(tiles: readonly GuideTile[]): { cue: Float32Array; 
     const a = tiles[((i - 2) % n + n) % n]!.speed, b = tiles[(i + 2) % n]!.speed
     const decel = (a * a - b * b) / (2 * 4 * STEP)
     const v = tiles[i]!.speed
-    raw[i] = decel > coastDecel(v) + 3 ? 1 : decel > 1.5 ? 0.5 : 0
+    raw[i] = decel > coast(v) + 3 ? 1 : decel > 1.5 ? 0.5 : 0
   }
   // Drop one- and two-tile flickers: a zone is a stretch, not a speck.
   const cue = new Float32Array(n)
   for (let i = 0; i < n; i++) {
     const w = [-2, -1, 0, 1, 2].map((d) => raw[((i + d) % n + n) % n]!).sort((p, q) => p - q)
     cue[i] = w[2]!
+  }
+  // A lift just before the braking is not shown: amber ahead of red reads as
+  // a warning, and red alone already says where to brake.
+  for (let i = 0; i < n; i++) {
+    if (cue[i] !== 0.5) continue
+    for (let d = 1; d < 40; d++) {
+      const c = cue[(i + d) % n]!
+      if (c === 0) break
+      if (c === 1) { cue[i] = 0; break }
+    }
   }
   const cornerSpeed = new Float64Array(n).fill(Infinity)
   for (let i = 0; i < n; i++) {
@@ -151,25 +132,77 @@ export function referenceCue(tiles: readonly GuideTile[]): { cue: Float32Array; 
   return { cue, cornerSpeed }
 }
 
+export interface Envelopes {
+  /** Fastest at each tile that hard braking, then the reference's coast, still gets down to the corner. */
+  plan: Float64Array
+  /** Fastest at each tile that coasting alone still gets down to the corner. */
+  coast: Float64Array
+  /** In a stretch leading down to a corner (the plan envelope still falling). */
+  falling: Uint8Array
+}
+
 /**
- * What each tile shows for a car doing `speed`: 0 green, 0.5 amber (coast),
- * 1 red (brake). Tiles `at + first` onwards, `count` of them. Pure, for testing.
+ * Both envelopes round the whole lap, worked backwards from the corner
+ * minimums (a tile slowest within 60 m either side). Hard braking is taken at
+ * ENVELOPE_BRAKE of `brake(v)`, so a driver reacting to the first red tile is
+ * on time; inside the reference lap's coast stretch the plan coasts too.
+ */
+export function guideEnvelopes(
+  tiles: readonly GuideTile[], refCue: Float32Array,
+  brake: (v: number) => number, coast: (v: number) => number,
+): Envelopes {
+  const n = tiles.length
+  const at = (i: number): number => tiles[((i % n) + n) % n]!.speed
+  const cap = new Float64Array(n).fill(Infinity)
+  for (let i = 0; i < n; i++) {
+    let lowest = true
+    for (let d = 1; d <= 15 && lowest; d++) if (at(i + d) < at(i) || at(i - d) <= at(i)) lowest = false
+    // Two tiles either side too, so a corner is a short plateau, not a pinpoint.
+    if (lowest) for (let d = -2; d <= 2; d++) { const j = ((i + d) % n + n) % n; cap[j] = Math.min(cap[j]!, at(i) * SLACK) }
+  }
+  let start = 0
+  for (let i = 1; i < n; i++) if (cap[i]! < cap[start]!) start = i
+  const plan = new Float64Array(n), coastOnly = new Float64Array(n)
+  let p = Infinity, c = Infinity
+  // Backwards from the slowest corner, twice round so the wrap settles.
+  for (let step = 0; step <= 2 * n; step++) {
+    const i = ((start - step) % n + n) % n
+    const slow = refCue[i] === 0.5 ? coast(p) : Math.max(1, brake(p)) * ENVELOPE_BRAKE
+    p = Math.min(cap[i]!, p === Infinity ? Infinity : Math.sqrt(p * p + 2 * slow * STEP))
+    c = Math.min(cap[i]!, c === Infinity ? Infinity : Math.sqrt(c * c + 2 * coast(c) * STEP))
+    plan[i] = p
+    coastOnly[i] = c
+  }
+  const falling = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    const here = plan[i]!, ahead = plan[(i + 1) % n]!, behind = plan[(i - 1 + n) % n]!
+    if (here === Infinity) continue
+    falling[i] = ahead < here - 1e-6 || behind > here + 1e-6 ? 1 : 0
+  }
+  return { plan, coast: coastOnly, falling }
+}
+
+/**
+ * What each tile shows for a car doing `speed` now: 0 green, 0.5 amber
+ * (lift and coast), 1 red (hard braking by here).
+ * Tiles `at + first` onwards, `count` of them. Pure, for testing.
  */
 export function zoneCue(
-  ref: { cue: Float32Array; cornerSpeed: Float64Array }, env: Float64Array, falling: Uint8Array,
-  at: number, first: number, count: number, speed: number, out: Float32Array,
+  env: Envelopes, refCue: Float32Array, at: number, first: number, count: number,
+  speed: number, coast: (v: number) => number, out: Float32Array,
 ): void {
-  const n = env.length
+  const n = env.plan.length
+  // Your speed at each tile if you coast from here.
+  let v = speed
   for (let k = 0; k < count; k++) {
     const i = ((at + first + k) % n + n) % n
-    let c = ref.cue[i]!
-    // Faster than the reference allows here: brake earlier than it did. Only
-    // ahead of its zone (the zone itself keeps its red-then-amber shape), and
-    // only when meaningfully faster, since the envelope's margin would
-    // otherwise pull the start forward even at the reference's own speed.
-    if (c === 0 && falling[i] && speed >= env[i]! * SLACK) c = 1
-    // Already at the corner's speed: nothing left to brake or coast for.
-    if (c > 0 && ref.cornerSpeed[i] !== Infinity && speed <= ref.cornerSpeed[i]! * SLACK) c = 0
+    if (first + k > 0) v = Math.sqrt(Math.max(0, v * v - 2 * coast(v) * STEP))
+    let c = 0
+    if (env.falling[i]) {
+      if (v <= env.coast[i]! * SLACK) c = refCue[i] === 0.5 && v > env.coast[i]! * 0.97 ? 0.5 : 0
+      else if (refCue[i] === 0.5) c = 0.5
+      else if (v >= env.plan[i]!) c = 1
+    }
     out[k] = c
   }
 }
@@ -191,8 +224,7 @@ export class RacingGuide {
   readonly mesh: THREE.InstancedMesh
   private readonly tiles: GuideTile[]
   private readonly heights: Float32Array
-  private readonly env: Float64Array
-  private readonly falling: Uint8Array
+  private readonly env: Envelopes
   private readonly ref: { cue: Float32Array; cornerSpeed: Float64Array }
   private readonly cue = new Float32Array(WINDOW)
   private readonly alpha: THREE.InstancedBufferAttribute
@@ -207,14 +239,15 @@ export class RacingGuide {
   private readonly s = new THREE.Vector3(1, 1, 1)
   private readonly c = new THREE.Color()
 
-  constructor(line: GuidePath, height: (x: number, y: number) => number, brake: (v: number) => number) {
+  constructor(
+    line: GuidePath, height: (x: number, y: number) => number,
+    brake: (v: number) => number, private readonly coast: (v: number) => number = defaultCoast,
+  ) {
     this.tiles = guideTiles(line)
     this.shown = new Float32Array(this.tiles.length)
     this.heights = Float32Array.from(this.tiles, (t) => height(t.x, t.y))
-    const { env, falling } = brakingEnvelope(this.tiles, brake)
-    this.env = env
-    this.falling = falling
-    this.ref = referenceCue(this.tiles)
+    this.ref = referenceCue(this.tiles, coast)
+    this.env = guideEnvelopes(this.tiles, this.ref.cue, brake, coast)
     // Long along the line (local +x after the yaw).
     const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.95)
     this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(WINDOW), 1)
@@ -251,7 +284,7 @@ export class RacingGuide {
     // Continuous position along the line, so each tile's fade moves with the car.
     const along = (x - t0.x) * Math.cos(t0.yaw) + (y - t0.y) * Math.sin(t0.yaw)
     const first = -BEHIND
-    zoneCue(this.ref, this.env, this.falling, this.at, first, WINDOW, Math.max(0, speed), this.cue)
+    zoneCue(this.env, this.ref.cue, this.at, first, WINDOW, Math.max(0, speed), this.coast, this.cue)
     const ease = dt > 0 ? Math.min(1, dt * 6) : 1
     for (let k = 0; k < WINDOW; k++) {
       const i = ((this.at + first + k) % n + n) % n

@@ -273,7 +273,7 @@ export class Renderer {
    * Show the racing line (tiles that cue braking) along `line`, or remove it.
    * `brake(v)` is the deceleration the player's car can make at speed v.
    */
-  setRacingGuide(line: GuidePath | null, brake: (v: number) => number = () => 10): void {
+  setRacingGuide(line: GuidePath | null, brake: (v: number) => number = () => 10, coast?: (v: number) => number): void {
     if (this.guide) {
       this.scene.remove(this.guide.mesh)
       this.guide.dispose()
@@ -281,7 +281,7 @@ export class Renderer {
     }
     if (!line) return
     const surface = this.trackSurface
-    this.guide = new RacingGuide(line, (x, y) => surface ? surface.heightAt(x, y) : 0, brake)
+    this.guide = new RacingGuide(line, (x, y) => surface ? surface.heightAt(x, y) : 0, brake, coast)
     this.scene.add(this.guide.mesh)
   }
 

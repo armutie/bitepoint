@@ -814,7 +814,7 @@ async function boot(): Promise<void> {
       beginQualifyingLap(sim, qualifyingShape)
       qualifying.intro = new QualifyingIntro(sim, qualifyingShape)
     }
-    let guide: { line: GuidePath; brake: (v: number) => number } | null = null
+    let guide: { line: GuidePath; brake: (v: number) => number; coast: (v: number) => number } | null = null
     if (sel.mode === 'time') {
       // The baked line where there is one; otherwise the centreline, which is
       // a few milliseconds to build and plenty for a 90 km/h run-up.
@@ -838,7 +838,9 @@ async function boot(): Promise<void> {
           const t = Math.min(1, Math.max(0, (v - measured.v[i - 1]!) / (measured.v[i]! - measured.v[i - 1]!)))
           return Math.max(model(v), measured.a[i - 1]! + (measured.a[i]! - measured.a[i - 1]!) * t)
         } : model
-        guide = { line: driven ?? atCommitment(shape, p, 0.97), brake }
+        // Slowing with no pedal: drag and rolling resistance.
+        const coast = (v: number): number => (p.dragCoef * v * v + p.rollingResistance) / p.mass
+        guide = { line: driven ?? atCommitment(shape, p, 0.97), brake, coast }
       }
     }
     tcLevel = tcFor(sel.easy)
@@ -847,7 +849,7 @@ async function boot(): Promise<void> {
 
     watcher = null
     renderer.setDebugLine(null)
-    renderer.setRacingGuide(guide?.line ?? null, guide?.brake)
+    renderer.setRacingGuide(guide?.line ?? null, guide?.brake, guide?.coast)
     // `?line`: draw the line the field is following, so it is visible from the
     // cockpit whether a car is genuinely moving off it to make room — which a
     // bench can assert and only this can show.
