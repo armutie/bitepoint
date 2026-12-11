@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { guidePathOf, type GuideLineFile } from '../core/guideLine'
 import { Track, type TrackData } from '../core/track'
 import { RELEASED_TRACKS } from '../shared/released'
-import { brakeUrgency, guideTiles, type GuideTile } from './racingGuide'
+import { brakeCue, guideTiles, type GuideTile } from './racingGuide'
 
 /** A straight 400 m long into a 25 m/s corner, then a straight again. */
 function straightIntoCorner(): GuideTile[] {
@@ -19,30 +19,68 @@ function straightIntoCorner(): GuideTile[] {
 
 describe('racing guide brake cue', () => {
   const brake = (): number => 30
-  const out = new Float32Array(64)
+  const out = new Float32Array(48)
+  const cue = (tiles: GuideTile[], at: number, speed: number, decel = 0): number[] => {
+    brakeCue(tiles, at, 1, 48, speed, decel, brake, out)
+    return Array.from(out)
+  }
 
-  it('stays green for a driver already at a sensible speed', () => {
-    const tiles = straightIntoCorner()
-    const shown = 48; brakeUrgency(tiles, 60, 1, 48, 28, brake, out)
-    expect(shown).toBeGreaterThan(30)
-    for (let k = 0; k < shown; k++) expect(out[k]).toBeLessThan(0.55)
+  it('stays green for a driver well under the corner speed', () => {
+    for (const u of cue(straightIntoCorner(), 60, 22)) expect(u).toBeLessThan(0.9)
   })
 
-  it('goes red before the corner for a driver carrying straight-line speed', () => {
+  it('marks the braking zone red for a driver carrying straight-line speed', () => {
+    // 80 m/s into 25 m/s at 30 m/s² needs ~96 m; the corner is tile 100.
+    const u = cue(straightIntoCorner(), 60, 80)
+    const red = u.findIndex((x) => x >= 1)
+    expect(red).toBeGreaterThan(5)
+    expect(u[0]!).toBeLessThan(0.9)
+  })
+
+  it('drive it: brake at the first red tile, and the red ahead clears before the corner', () => {
+    // Coast at 80 m/s until a tile two ahead turns red, then brake at the
+    // car's limit. While braking properly, the tiles past the release point
+    // must go green — not stay red to the corner and collapse at the bottom.
     const tiles = straightIntoCorner()
-    // 80 m/s, 140 m before the corner: needs (6400-625)/(2*140) ≈ 21 m/s² now,
-    // more for every tile closer to the corner.
-    const shown = 48; brakeUrgency(tiles, 65, 1, 48, 80, brake, out)
-    const red = Array.from(out.slice(0, shown)).findIndex((u) => u >= 0.95)
-    expect(red).toBeGreaterThan(0)
-    // And the tiles nearest the car are calmer than the ones at the braking point.
-    expect(out[0]!).toBeLessThan(out[red]!)
+    let s = 0, v = 80, decel = 0
+    const dt = 1 / 60
+    let releaseVisible = false
+    let maxRedWhileBraking = 0
+    while (s < 400) {
+      const at = Math.floor(s / 4)
+      const u = cue(tiles, at, v, decel)
+      if (decel === 0 && u[1]! >= 1) { decel = 30; continue }
+      if (decel > 0) {
+        // Tiles past the corner apex (tile 100) are the exit; look only up to it.
+        const toCorner = 100 - at - 1
+        const red = u.slice(0, Math.max(0, toCorner)).filter((x) => x >= 1).length
+        maxRedWhileBraking = Math.max(maxRedWhileBraking, red)
+        if (at < 95 && toCorner > 2 && u[toCorner - 1]! < 0.9) releaseVisible = true
+      }
+      if (decel > 0 && v <= 25.5) break
+      v = Math.max(0, v - decel * dt)
+      s += v * dt
+    }
+    expect(decel).toBeGreaterThan(0)
+    // Braking at the limit never leaves more than a tile or two red ahead...
+    expect(maxRedWhileBraking).toBeLessThanOrEqual(2)
+    // ...and the end of braking shows up green while the car is still braking.
+    expect(releaseVisible).toBe(true)
+    // It braked early enough to make the corner.
+    expect(s).toBeLessThan(100 * 4 + 4)
+  })
+
+  it('stays red at the far end for a driver braking too gently', () => {
+    const tiles = straightIntoCorner()
+    // At the braking point (80 m/s, ~100 m out) but only braking at half the limit.
+    const u = cue(tiles, 75, 80, 15)
+    expect(u.slice(0, 24).some((x) => x >= 1)).toBe(true)
   })
 
   it('wraps round the lap', () => {
     const tiles = straightIntoCorner()
-    const shown = 48; brakeUrgency(tiles, tiles.length - 3, 1, 48, 40, brake, out)
-    expect(shown).toBeGreaterThan(30)
+    const u = cue(tiles, tiles.length - 3, 40)
+    expect(u.every((x) => Number.isFinite(x))).toBe(true)
   })
 })
 

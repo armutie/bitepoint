@@ -2,13 +2,23 @@
  * The racing line for easy mode: tiles on the road that show where to drive,
  * and that rise and turn amber, then red, when you need to brake.
  *
- * The brake cue is worked out from YOUR speed, not drawn in fixed places. For
- * each tile ahead it asks: if I carry my current speed to this tile, how hard
- * would I have to brake from there to make every corner speed beyond it? Easy
- * against what the car can brake, the tile stays a quiet green. Getting close to
- * the limit, it lifts and goes amber: brake soon. At or past it, red: brake
- * now. A driver who is already slow sees a green line all the way round, and a
- * fast one sees colour exactly where it matters, so it guides without nagging.
+ * The brake cue is worked out from how YOU are driving, not drawn in fixed
+ * places. Two speeds are compared at every tile ahead:
+ * - the fastest you can be there and still make every corner after it, braking
+ *   as hard as the car can (the braking envelope, worked back from the line's
+ *   corner speeds);
+ * - the speed you will be doing there if you carry on as you are: holding your
+ *   speed, or, if you are braking, slowing at the rate you are braking now.
+ * Comfortably under the envelope is green. Closing on it is amber: the brake
+ * point is coming. Over it is red: you will be too fast there unless you brake
+ * (or brake harder). So before the corner the red marks the braking zone, and
+ * once you are braking properly the prediction meets the envelope and the red
+ * ahead turns green where your braking will be finished: the release point. If
+ * you are braking too gently the red stays, at the far end, saying more.
+ *
+ * An earlier version assumed you would reach each tile at your CURRENT speed.
+ * That kept the whole zone red while you braked through it, then collapsed it
+ * all at once near the bottom, which told a driver to hold the brake too long.
  *
  * The line itself is a fast driven lap where one is baked (see
  * `bakeGuideLines.ts`), so the corner speeds are ones a person has carried;
@@ -30,6 +40,14 @@ const BEHIND = 2
 const WINDOW = Math.ceil(SHOW / STEP) + BEHIND + 1
 /** A few percent over the line's speed is not worth a cue: lifting off covers it. */
 const SLACK = 1.03
+/**
+ * The envelope assumes this share of the car's braking. Red has to come a
+ * little early: a driver reacts to the first red tile, and braking at the full
+ * limit from a point drawn AT the limit is already late by the reaction. With
+ * the margin, braking hard at the first red tile beats the envelope, and the
+ * red ahead clears while you brake instead of hanging on to the corner.
+ */
+const ENVELOPE_BRAKE = 0.88
 
 const GREEN = new THREE.Color(0x3ee08a)
 const AMBER = new THREE.Color(0xffb627)
@@ -59,31 +77,44 @@ export function guideTiles(line: Pick<GuidePath, 'x' | 'y' | 'dist' | 'speed' | 
 }
 
 /**
- * How urgent braking is at tiles `at + first` onwards (`count` of them), 0
- * (nothing to do) to 1+ (at or past the limit), for a car doing `speed`.
+ * How far over the braking envelope you will be at tiles `at + first` onwards
+ * (`count` of them), as predicted speed over envelope speed: under 0.9 nothing
+ * to do, 1 and over too fast there.
  *
- * `brake(v)` is the deceleration the car can actually make at speed v.
+ * `decel` is how hard the car is braking now (m/s², 0 when it is not), and
+ * `brake(v)` the deceleration the car can make at speed v.
  * Pure, so the behaviour is testable without a GPU.
  */
-export function brakeUrgency(
+export function brakeCue(
   tiles: readonly GuideTile[], at: number, first: number, count: number,
-  speed: number, brake: (v: number) => number, out: Float32Array,
+  speed: number, decel: number, brake: (v: number) => number, out: Float32Array,
+  envelope = new Float64Array(count + Math.ceil(LOOK / STEP) + 1),
 ): void {
   const n = tiles.length
-  const look = Math.min(n - 1, Math.ceil(LOOK / STEP))
+  const last = first + count - 1 + Math.ceil(LOOK / STEP)
+  const len = last - first + 1
+  // The envelope, worked backwards from the far end: at each tile, the lower of
+  // the line's own speed there and what braking at the car's limit from here
+  // can still bring down to the next tile's envelope.
+  // Only CORNERS cap the envelope. A tile on a straight is no limit, however
+  // fast the source lap went there; a tile in a slow stretch (well under the
+  // fastest point near it) is one.
+  const speedAt = (k: number): number => tiles[((at + first + k) % n + n) % n]!.speed
+  let next = Infinity
+  for (let k = len - 1; k >= 0; k--) {
+    const own = speedAt(k)
+    let peak = own
+    for (let d = -10; d <= 10; d += 2) peak = Math.max(peak, speedAt(k + d))
+    const cap = own < peak * 0.95 ? own * SLACK : Infinity
+    const reach = next === Infinity ? Infinity : Math.sqrt(next * next + 2 * Math.max(1, brake(next)) * ENVELOPE_BRAKE * STEP)
+    next = Math.min(cap, reach)
+    envelope[k] = next
+  }
   const v2 = speed * speed
-  const limit = Math.max(1, brake(speed))
   for (let k = 0; k < count; k++) {
-    const a = first + k
-    // Carry today's speed to this tile, then brake for everything after it.
-    let need = 0
-    for (let b = Math.max(a + 1, 1); b <= look; b++) {
-      const vk = tiles[(at + b) % n]!.speed * SLACK
-      if (vk >= speed) continue
-      const nb = (v2 - vk * vk) / (2 * (b - a) * STEP)
-      if (nb > need) need = nb
-    }
-    out[k] = need / limit
+    const ahead = Math.max(0, (first + k) * STEP)
+    const predicted = Math.sqrt(Math.max(0, v2 - 2 * decel * ahead))
+    out[k] = envelope[k] === Infinity ? 0 : predicted / Math.max(1, envelope[k]!)
   }
 }
 
@@ -105,6 +136,12 @@ export class RacingGuide {
   private readonly tiles: GuideTile[]
   private readonly heights: Float32Array
   private readonly urgency = new Float32Array(WINDOW)
+  private readonly envelope = new Float64Array(WINDOW + Math.ceil(LOOK / STEP) + 1)
+  /** Each tile's shown cue, eased toward its target so changes fade rather than flick. */
+  private readonly shown: Float32Array
+  /** How hard the car is braking, smoothed over a few frames. */
+  private decel = 0
+  private lastSpeed = -1
   private readonly alpha: THREE.InstancedBufferAttribute
   private at = 0
   private lost = true
@@ -117,9 +154,10 @@ export class RacingGuide {
 
   constructor(line: GuidePath, height: (x: number, y: number) => number, private readonly brake: (v: number) => number) {
     this.tiles = guideTiles(line)
+    this.shown = new Float32Array(this.tiles.length)
     this.heights = Float32Array.from(this.tiles, (t) => height(t.x, t.y))
-    // Long along the line (local +x after the yaw), and narrow: a stripe, not a lane.
-    const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.55)
+    // Long along the line (local +x after the yaw).
+    const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.95)
     this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(WINDOW), 1)
     geometry.setAttribute('aAlpha', this.alpha)
     const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })
@@ -142,8 +180,8 @@ export class RacingGuide {
     this.mesh.name = 'racing-guide'
   }
 
-  /** Re-place the tiles around a car at (x, y) doing `speed` m/s. */
-  update(x: number, y: number, speed: number): void {
+  /** Re-place the tiles around a car at (x, y) doing `speed` m/s, `dt` seconds after the last call. */
+  update(x: number, y: number, speed: number, dt: number): void {
     const tiles = this.tiles
     const n = tiles.length
     if (n === 0) return
@@ -155,12 +193,25 @@ export class RacingGuide {
     // so every tile's fade moves smoothly with the car instead of popping.
     const along = (x - t0.x) * Math.cos(t0.yaw) + (y - t0.y) * Math.sin(t0.yaw)
     const first = -BEHIND
-    brakeUrgency(tiles, this.at, first, WINDOW, Math.max(0, speed), this.brake, this.urgency)
+    // Braking rate from the speed trace, smoothed: one frame's difference is
+    // noise, and a stab on the pedal should not swing the whole picture.
+    if (dt > 0 && this.lastSpeed >= 0 && !this.lost) {
+      const raw = Math.max(0, (this.lastSpeed - speed) / dt)
+      // Under ~0.4 g is lifting or drag, not braking: predict holding speed.
+      const target = raw > 4 ? Math.min(raw, this.brake(speed) * 1.2) : 0
+      this.decel += (target - this.decel) * Math.min(1, dt * 10)
+    }
+    this.lastSpeed = speed
+    brakeCue(tiles, this.at, first, WINDOW, Math.max(0, speed), this.decel, this.brake, this.urgency, this.envelope)
+    const ease = dt > 0 ? Math.min(1, dt * 8) : 1
     for (let k = 0; k < WINDOW; k++) {
       const i = ((this.at + first + k) % n + n) % n
       const t = tiles[i]!
       const ahead = (first + k) * STEP - along
-      const cue = THREE.MathUtils.smoothstep(this.urgency[k]!, 0.55, 0.95)
+      // Amber from 90% of the envelope, full red just over it; eased over ~1/8 s.
+      const target = THREE.MathUtils.smoothstep(this.urgency[k]!, 0.9, 1.01)
+      const cue = this.shown[i]! + (target - this.shown[i]!) * ease
+      this.shown[i] = cue
       const lift = cue * 0.14
       this.p.set(t.x, this.heights[i]! + 0.03 + lift, -t.y)
       // Pitched nose-up as it lifts, like a tile standing up off the road.
@@ -172,7 +223,7 @@ export class RacingGuide {
       // Fades away over the last 14 m as the car runs onto it, and in at the far end.
       const near = THREE.MathUtils.smoothstep(ahead, -1, 14)
       const far = THREE.MathUtils.smoothstep(SHOW - ahead, 0, 50)
-      this.alpha.setX(k, near * far * (0.24 + 0.5 * cue))
+      this.alpha.setX(k, near * far * (0.13 + 0.62 * cue))
     }
     this.mesh.count = WINDOW
     this.mesh.instanceMatrix.needsUpdate = true

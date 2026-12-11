@@ -764,7 +764,7 @@ export class Renderer {
     if(!document.hidden&&!this.performanceMode){const ratio=this.adaptive.observe(dtWall);if(ratio!==null){this.pixelRatio=ratio;this.resize()}}
     const profileStart=performance.now(); this.profiler?.begin()
     this.renderer.info.reset()
-    this.guide?.update(player.x, player.y, Math.hypot(player.vx, player.vy))
+    this.guide?.update(player.x, player.y, Math.hypot(player.vx, player.vy), dtWall)
     if (this.scenery) {
       this.scenery.root.visible = true
       this.scenery.decorativeRoot.visible = !this.performanceMode
