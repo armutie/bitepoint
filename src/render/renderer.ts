@@ -44,7 +44,7 @@ const SUN_OFFSET = new THREE.Vector3(140, 20, 190)
 import { PostPipeline } from './post'
 import { EXPOSURE, installToneCurve, PERFORMANCE_EXPOSURE_TRIM } from './grade'
 import { RacingGuide } from './racingGuide'
-import type { RacingLine } from '../core/racingLine'
+import type { GuidePath } from '../core/guideLine'
 import { hdrSkyMaterial, hdrSkyWanted, loadHdrSky, sunFor } from './hdrSky'
 import { renderQuality, viewportPixelRatio, AdaptivePixelRatio } from './quality'
 import { buildScenerySteps, type Scenery } from './scenery'
@@ -273,7 +273,7 @@ export class Renderer {
    * Show the racing line (tiles that cue braking) along `line`, or remove it.
    * `brake(v)` is the deceleration the player's car can make at speed v.
    */
-  setRacingGuide(line: RacingLine | null, brake: (v: number) => number = () => 10): void {
+  setRacingGuide(line: GuidePath | null, brake: (v: number) => number = () => 10): void {
     if (this.guide) {
       this.scene.remove(this.guide.mesh)
       this.guide.dispose()

@@ -10,31 +10,35 @@
  * now. A driver who is already slow sees a green line all the way round, and a
  * fast one sees colour exactly where it matters, so it guides without nagging.
  *
+ * The line itself is a fast driven lap where one is baked (see
+ * `bakeGuideLines.ts`), so the corner speeds are ones a person has carried;
+ * otherwise the AI's line.
+ *
  * Cheap by construction: one instanced draw of at most WINDOW tiles, rewritten
  * each frame (a few kilobytes), unlit, no shadows.
  */
 import * as THREE from 'three'
-import type { RacingLine } from '../core/racingLine'
+import type { GuidePath } from '../core/guideLine'
 
 /** Metres between tiles. */
 const STEP = 4
 /** How far ahead tiles are drawn, and how far ahead the brake cue looks. */
 const SHOW = 190
 const LOOK = 320
-const WINDOW = Math.ceil(SHOW / STEP) + 2
-/** First tile this far ahead of the car, so none is drawn under the nose. */
-const LEAD = 5
-/** A few percent over the plan's speed is not worth a cue: lifting off covers it. */
-const SLACK = 1.06
+/** Tiles from just behind the car to SHOW ahead. */
+const BEHIND = 2
+const WINDOW = Math.ceil(SHOW / STEP) + BEHIND + 1
+/** A few percent over the line's speed is not worth a cue: lifting off covers it. */
+const SLACK = 1.03
 
-const GREEN = new THREE.Color(0x35d17a)
+const GREEN = new THREE.Color(0x3ee08a)
 const AMBER = new THREE.Color(0xffb627)
 const RED = new THREE.Color(0xff3b30)
 
 export interface GuideTile { x: number; y: number; yaw: number; dist: number; speed: number }
 
-/** Tiles every STEP metres along the line, each with the speed the plan wants there. */
-export function guideTiles(line: Pick<RacingLine, 'x' | 'y' | 'dist' | 'speed' | 'total'>): GuideTile[] {
+/** Tiles every STEP metres along the line, each with the speed wanted there. */
+export function guideTiles(line: Pick<GuidePath, 'x' | 'y' | 'dist' | 'speed' | 'total'>): GuideTile[] {
   const n = line.x.length
   const out: GuideTile[] = []
   let i = 0
@@ -43,10 +47,10 @@ export function guideTiles(line: Pick<RacingLine, 'x' | 'y' | 'dist' | 'speed' |
     const j = (i + 1) % n
     const d0 = line.dist[i]!, d1 = j === 0 ? line.total : line.dist[j]!
     const t = d1 > d0 ? (d - d0) / (d1 - d0) : 0
-    const x = line.x[i]! + (line.x[j]! - line.x[i]!) * t
-    const y = line.y[i]! + (line.y[j]! - line.y[i]!) * t
     out.push({
-      x, y, dist: d,
+      x: line.x[i]! + (line.x[j]! - line.x[i]!) * t,
+      y: line.y[i]! + (line.y[j]! - line.y[i]!) * t,
+      dist: d,
       yaw: Math.atan2(line.y[j]! - line.y[i]!, line.x[j]! - line.x[i]!),
       speed: line.speed[i]! + (line.speed[j]! - line.speed[i]!) * t,
     })
@@ -55,32 +59,32 @@ export function guideTiles(line: Pick<RacingLine, 'x' | 'y' | 'dist' | 'speed' |
 }
 
 /**
- * How urgent braking is at each tile ahead, 0 (nothing to do) to 1+ (at or past
- * the limit), for a car at `speed` whose nearest tile is `at`.
+ * How urgent braking is at tiles `at + first` onwards (`count` of them), 0
+ * (nothing to do) to 1+ (at or past the limit), for a car doing `speed`.
  *
  * `brake(v)` is the deceleration the car can actually make at speed v.
  * Pure, so the behaviour is testable without a GPU.
  */
 export function brakeUrgency(
-  tiles: readonly GuideTile[], at: number, speed: number, brake: (v: number) => number, out: Float32Array,
-): number {
+  tiles: readonly GuideTile[], at: number, first: number, count: number,
+  speed: number, brake: (v: number) => number, out: Float32Array,
+): void {
   const n = tiles.length
   const look = Math.min(n - 1, Math.ceil(LOOK / STEP))
-  const first = Math.ceil(LEAD / STEP)
   const v2 = speed * speed
-  let shown = 0
-  for (let a = first; a < first + WINDOW - 2 && a < look; a++) {
+  const limit = Math.max(1, brake(speed))
+  for (let k = 0; k < count; k++) {
+    const a = first + k
     // Carry today's speed to this tile, then brake for everything after it.
     let need = 0
-    for (let b = a + 1; b <= look; b++) {
+    for (let b = Math.max(a + 1, 1); b <= look; b++) {
       const vk = tiles[(at + b) % n]!.speed * SLACK
       if (vk >= speed) continue
-      const need_b = (v2 - vk * vk) / (2 * (b - a) * STEP)
-      if (need_b > need) need = need_b
+      const nb = (v2 - vk * vk) / (2 * (b - a) * STEP)
+      if (nb > need) need = nb
     }
-    out[shown++] = need / Math.max(1, brake(speed))
+    out[k] = need / limit
   }
-  return shown
 }
 
 /** Nearest tile to (x, y), searched near the last answer; the car moves a few metres a frame. */
@@ -111,11 +115,11 @@ export class RacingGuide {
   private readonly s = new THREE.Vector3(1, 1, 1)
   private readonly c = new THREE.Color()
 
-  constructor(line: RacingLine, height: (x: number, y: number) => number, private readonly brake: (v: number) => number) {
+  constructor(line: GuidePath, height: (x: number, y: number) => number, private readonly brake: (v: number) => number) {
     this.tiles = guideTiles(line)
     this.heights = Float32Array.from(this.tiles, (t) => height(t.x, t.y))
-    // Along the line is local +x after the yaw, so the tile is long in x.
-    const geometry = new THREE.BoxGeometry(2.3, 0.04, 0.95)
+    // Long along the line (local +x after the yaw), and narrow: a stripe, not a lane.
+    const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.55)
     this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(WINDOW), 1)
     geometry.setAttribute('aAlpha', this.alpha)
     const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })
@@ -127,7 +131,7 @@ export class RacingGuide {
         .replace('#include <common>', '#include <common>\nvarying float vAlpha;')
         .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse, opacity * vAlpha );')
     }
-    material.customProgramCacheKey = () => 'racing-guide-v1'
+    material.customProgramCacheKey = () => 'racing-guide-v2'
     this.mesh = new THREE.InstancedMesh(geometry, material, WINDOW)
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     this.mesh.setColorAt(0, GREEN)
@@ -138,7 +142,7 @@ export class RacingGuide {
     this.mesh.name = 'racing-guide'
   }
 
-  /** Re-place the tiles ahead of a car at (x, y) doing `speed` m/s. */
+  /** Re-place the tiles around a car at (x, y) doing `speed` m/s. */
   update(x: number, y: number, speed: number): void {
     const tiles = this.tiles
     const n = tiles.length
@@ -147,28 +151,30 @@ export class RacingGuide {
     const t0 = tiles[this.at]!
     // Off the line by a long way (a reset, a spin into the gravel): search the whole lap next frame.
     this.lost = Math.hypot(t0.x - x, t0.y - y) > 40
-    const shown = brakeUrgency(tiles, this.at, Math.max(0, speed), this.brake, this.urgency)
-    const first = Math.ceil(LEAD / STEP)
-    for (let k = 0; k < shown; k++) {
-      const i = (this.at + first + k) % n
+    // Where the car is along the line, continuously rather than tile by tile,
+    // so every tile's fade moves smoothly with the car instead of popping.
+    const along = (x - t0.x) * Math.cos(t0.yaw) + (y - t0.y) * Math.sin(t0.yaw)
+    const first = -BEHIND
+    brakeUrgency(tiles, this.at, first, WINDOW, Math.max(0, speed), this.brake, this.urgency)
+    for (let k = 0; k < WINDOW; k++) {
+      const i = ((this.at + first + k) % n + n) % n
       const t = tiles[i]!
-      const u = this.urgency[k]!
-      // 0 below 55% of the car's braking, 1 at 95% and over.
-      const cue = THREE.MathUtils.smoothstep(u, 0.55, 0.95)
-      const lift = cue * 0.16
-      this.p.set(t.x, this.heights[i]! + 0.035 + lift, -t.y)
+      const ahead = (first + k) * STEP - along
+      const cue = THREE.MathUtils.smoothstep(this.urgency[k]!, 0.55, 0.95)
+      const lift = cue * 0.14
+      this.p.set(t.x, this.heights[i]! + 0.03 + lift, -t.y)
       // Pitched nose-up as it lifts, like a tile standing up off the road.
-      this.q.setFromEuler(this.e.set(0, t.yaw, cue * 0.22, 'YXZ'))
+      this.q.setFromEuler(this.e.set(0, t.yaw, cue * 0.2, 'YXZ'))
       this.mesh.setMatrixAt(k, this.m.compose(this.p, this.q, this.s))
       if (cue < 0.5) this.c.copy(GREEN).lerp(AMBER, cue * 2)
       else this.c.copy(AMBER).lerp(RED, (cue - 0.5) * 2)
       this.mesh.setColorAt(k, this.c)
-      // Quiet when green, solid when it matters; fade in at the near end and out at the far one.
-      const ahead = (first + k) * STEP
-      const fade = Math.min(1, (ahead - LEAD) / 8 + 0.25) * Math.min(1, (SHOW - ahead) / 45)
-      this.alpha.setX(k, Math.max(0, fade) * (0.42 + 0.5 * cue))
+      // Fades away over the last 14 m as the car runs onto it, and in at the far end.
+      const near = THREE.MathUtils.smoothstep(ahead, -1, 14)
+      const far = THREE.MathUtils.smoothstep(SHOW - ahead, 0, 50)
+      this.alpha.setX(k, near * far * (0.24 + 0.5 * cue))
     }
-    this.mesh.count = shown
+    this.mesh.count = WINDOW
     this.mesh.instanceMatrix.needsUpdate = true
     this.mesh.instanceColor!.needsUpdate = true
     this.alpha.needsUpdate = true

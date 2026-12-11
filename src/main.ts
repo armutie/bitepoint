@@ -26,6 +26,7 @@ import { loadManifest, loadTrack, type Track, type TrackManifestEntry } from './
 import { bakedToLine, loadBakedLine } from './core/bakedLines'
 import { beginQualifyingLap, eventKey, QualifyingIntro, qualifyOpponents, qualifyingGrid, RaceEvent } from './core/qualifying'
 import { atCommitment, lineFromOffsets, type RacingLine } from './core/racingLine'
+import { loadGuideLine, type GuidePath } from './core/guideLine'
 import { LineFollower, referenceLapDetail } from './core/referenceDriver'
 import {
   difficultyByName, MAX_OPPONENTS, MAX_RACE_LAPS, RaceSession,
@@ -813,7 +814,7 @@ async function boot(): Promise<void> {
       beginQualifyingLap(sim, qualifyingShape)
       qualifying.intro = new QualifyingIntro(sim, qualifyingShape)
     }
-    let guide: { line: RacingLine; brake: (v: number) => number } | null = null
+    let guide: { line: GuidePath; brake: (v: number) => number } | null = null
     if (sel.mode === 'time') {
       // The baked line where there is one; otherwise the centreline, which is
       // a few milliseconds to build and plenty for a 90 km/h run-up.
@@ -822,9 +823,13 @@ async function boot(): Promise<void> {
         ?? lineFromOffsets(loaded, p, new Float64Array(Math.max(32, Math.round(loaded.length / 3))))
       runUp = { shape, intro: null }
       beginRunUp()
-      // Easy mode's racing line. Planned a little under the car's limit: it is
-      // a guide for someone learning the circuit, not the AI's qualifying lap.
-      if (sel.easy && settings.racingLine) guide = { line: atCommitment(shape, p, 0.92), brake: brakingOf(shape) }
+      // Easy mode's racing line: a fast driven lap where one is baked for this
+      // car, since its corner speeds are ones a person actually carried; the
+      // AI's line just under its limit otherwise.
+      if (sel.easy && settings.racingLine) {
+        const driven = await loadGuideLine(sel.trackId, sel.preset)
+        guide = { line: driven ?? atCommitment(shape, p, 0.97), brake: brakingOf(shape) }
+      }
     }
     tcLevel = tcFor(sel.easy)
     tcBite = 0
