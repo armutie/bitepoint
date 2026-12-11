@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 import { applyEasyAids, handlingPreset, type PresetName } from '../../../src/core/carParams.ts'
+// Replays laps with the game's own physics, so it must redeploy with every
+// physics change (low-speed controls version 4: settling and manual reverse).
 import { lapUsedTc, verifyLapRecording } from '../../../src/core/sim.ts'
 import { RELEASED_PRESETS } from '../../../src/shared/released.ts'
 import { RELEASED_TRACK_MAP } from '../../../src/shared/releasedTrackData.ts'
