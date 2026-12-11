@@ -55,6 +55,8 @@ export interface Settings {
    * The recording carries it, so a manual lap replays as one.
    */
   gearbox: 'auto' | 'manual'
+  /** Easy mode's racing line: tiles on the road that also cue braking. Easy mode only. */
+  racingLine: boolean
   /**
    * Where the traction-control rotary was left, 0 = off.
    *
@@ -109,6 +111,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewport: 'full',
   inputMode: 'mouse',
   gearbox: 'auto',
+  racingLine: true,
   tcLevel: TC_LEVEL_DEFAULT,
   abs: false,
 }
@@ -178,6 +181,7 @@ export function loadSettings(): Settings {
       // Mouse steering remains the offered control scheme.
       inputMode: 'mouse',
       gearbox: parsed.gearbox === 'manual' ? 'manual' : 'auto',
+      racingLine: parsed.racingLine !== false,
       tcLevel:
         typeof parsed.tcLevel === 'number' && Number.isInteger(parsed.tcLevel)
           ? Math.min(Math.max(parsed.tcLevel, 0), TC_LEVEL_MAX)

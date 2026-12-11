@@ -25,7 +25,7 @@ import {
 import { loadManifest, loadTrack, type Track, type TrackManifestEntry } from './core/track'
 import { bakedToLine, loadBakedLine } from './core/bakedLines'
 import { beginQualifyingLap, eventKey, QualifyingIntro, qualifyOpponents, qualifyingGrid, RaceEvent } from './core/qualifying'
-import { lineFromOffsets, type RacingLine } from './core/racingLine'
+import { atCommitment, lineFromOffsets, type RacingLine } from './core/racingLine'
 import { LineFollower, referenceLapDetail } from './core/referenceDriver'
 import {
   difficultyByName, MAX_OPPONENTS, MAX_RACE_LAPS, RaceSession,
@@ -813,6 +813,7 @@ async function boot(): Promise<void> {
       beginQualifyingLap(sim, qualifyingShape)
       qualifying.intro = new QualifyingIntro(sim, qualifyingShape)
     }
+    let guide: { line: RacingLine; brake: (v: number) => number } | null = null
     if (sel.mode === 'time') {
       // The baked line where there is one; otherwise the centreline, which is
       // a few milliseconds to build and plenty for a 90 km/h run-up.
@@ -821,6 +822,9 @@ async function boot(): Promise<void> {
         ?? lineFromOffsets(loaded, p, new Float64Array(Math.max(32, Math.round(loaded.length / 3))))
       runUp = { shape, intro: null }
       beginRunUp()
+      // Easy mode's racing line. Planned a little under the car's limit: it is
+      // a guide for someone learning the circuit, not the AI's qualifying lap.
+      if (sel.easy && settings.racingLine) guide = { line: atCommitment(shape, p, 0.92), brake: brakingOf(shape) }
     }
     tcLevel = tcFor(sel.easy)
     tcBite = 0
@@ -828,6 +832,7 @@ async function boot(): Promise<void> {
 
     watcher = null
     renderer.setDebugLine(null)
+    renderer.setRacingGuide(guide?.line ?? null, guide?.brake)
     // `?line`: draw the line the field is following, so it is visible from the
     // cockpit whether a car is genuinely moving off it to make room — which a
     // bench can assert and only this can show.
@@ -985,6 +990,23 @@ async function boot(): Promise<void> {
     // replay's worth of physics off the frame you crossed the line on.
     refreshAttractLine()
     menu.showMain()
+  }
+
+  /** What the car can brake at each speed, from the envelope its line was planned on. */
+  function brakingOf(line: RacingLine): (v: number) => number {
+    const g = line.ggv
+    if (!g || g.v.length < 2) return () => 10
+    return (v) => {
+      const n = g.v.length
+      if (v <= g.v[0]!) return g.axBrake[0]!
+      for (let i = 1; i < n; i++) {
+        if (v <= g.v[i]!) {
+          const t = (v - g.v[i - 1]!) / (g.v[i]! - g.v[i - 1]!)
+          return g.axBrake[i - 1]! + (g.axBrake[i]! - g.axBrake[i - 1]!) * t
+        }
+      }
+      return g.axBrake[n - 1]!
+    }
   }
 
   /** Put the time-trial car back at the start of its run-up, lights and all. */

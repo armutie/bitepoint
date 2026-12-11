@@ -2121,6 +2121,17 @@ export class Menu {
       ? 'E / Q or mouse buttons to shift. Next drive.'
       : 'Automatic shifts. Next drive.'
     driving.append(gearboxHint)
+    driving.append(setRow('Racing line', segmented(
+      [
+        { id: 'on', label: 'On' },
+        { id: 'off', label: 'Off' },
+      ],
+      s.racingLine ? 'on' : 'off',
+      (v) => set({ racingLine: v === 'on' }),
+    ), off('racingLine'), revert('racingLine')))
+    const lineHint = el('p', 'menu-hint')
+    lineHint.textContent = 'Easy mode only. Tiles turn amber, then red, when you need to brake.'
+    driving.append(lineHint)
     // ABS sits here rather than on the wheel with traction control, because
     // unlike TC it cannot be changed while driving — so it is a choice you make
     // before the lap, and one bit travels with the recording. Not offered in

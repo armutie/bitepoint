@@ -555,6 +555,9 @@ export function* buildWorldSteps(track: Track, terrain: Terrain): Generator<void
   disposables.push(asphalt.color, asphalt.normal, asphalt.roughness, wear)
 
   const surfaceMat = new THREE.MeshStandardMaterial({
+    // A shade under the painted value: under the photographed sky's high sun
+    // the asphalt read pale grey, close to concrete, rather than tarmac.
+    color: 0xe9e9e9, // 0.82 linear: hex colours are sRGB
     vertexColors: true, map: asphalt.color, roughness: 0.88, roughnessMap: asphalt.roughness, metalness: 0,
     normalMap: asphalt.normal, normalScale: new THREE.Vector2(0.85, 0.85), envMapIntensity: 0.80,
   })

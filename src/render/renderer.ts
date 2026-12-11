@@ -42,6 +42,9 @@ import { PALETTE } from './palette'
 // Shared by the visible sky, reflection capture and shadow-casting sunlight.
 const SUN_OFFSET = new THREE.Vector3(140, 20, 190)
 import { PostPipeline } from './post'
+import { EXPOSURE, installToneCurve, PERFORMANCE_EXPOSURE_TRIM } from './grade'
+import { RacingGuide } from './racingGuide'
+import type { RacingLine } from '../core/racingLine'
 import { hdrSkyMaterial, hdrSkyWanted, loadHdrSky, sunFor } from './hdrSky'
 import { renderQuality, viewportPixelRatio, AdaptivePixelRatio } from './quality'
 import { buildScenerySteps, type Scenery } from './scenery'
@@ -146,6 +149,8 @@ export class Renderer {
   private opponents: CarModel[] = []
   private opponentStates: readonly CarState[] = []
   private debugLine: THREE.Line | null = null
+  /** Easy mode's racing line, with its braking cue. */
+  private guide: RacingGuide | null = null
   private environment: THREE.WebGLRenderTarget
   /** Where the sun is, from the car. The photographed sky moves it to its own. */
   private readonly sunOffset = SUN_OFFSET.clone()
@@ -183,8 +188,8 @@ export class Renderer {
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
 
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.36
+    this.renderer.toneMapping = installToneCurve()
+    this.renderer.toneMappingExposure = EXPOSURE
     this.scene = new THREE.Scene()
     // Fog must start beyond the terrain hills (they peak around 520 m) or it
     // quietly erases them — which is exactly what the first tune did.
@@ -262,6 +267,22 @@ export class Renderer {
     this.sunOffset.copy(dir).multiplyScalar(SUN_OFFSET.length())
     this.sun.color.set(0xfff2e2)
     this.post.setSunDirection(this.sunOffset)
+  }
+
+  /**
+   * Show the racing line (tiles that cue braking) along `line`, or remove it.
+   * `brake(v)` is the deceleration the player's car can make at speed v.
+   */
+  setRacingGuide(line: RacingLine | null, brake: (v: number) => number = () => 10): void {
+    if (this.guide) {
+      this.scene.remove(this.guide.mesh)
+      this.guide.dispose()
+      this.guide = null
+    }
+    if (!line) return
+    const surface = this.trackSurface
+    this.guide = new RacingGuide(line, (x, y) => surface ? surface.heightAt(x, y) : 0, brake)
+    this.scene.add(this.guide.mesh)
   }
 
   setDebugLine(points: { x: number; y: number }[] | null): void {
@@ -348,6 +369,7 @@ export class Renderer {
     if (!current()) { prepared.world.dispose(); prepared.scenery.dispose(); return false }
     const swapStart = performance.now()
     this.setDebugLine(null)
+    this.setRacingGuide(null)
     if (this.world) { this.scene.remove(this.world.root); this.world.dispose() }
     if (this.scenery) { this.scene.remove(this.scenery.root); this.scenery.dispose() }
     this.trackSurface = prepared.surface
@@ -742,6 +764,7 @@ export class Renderer {
     if(!document.hidden&&!this.performanceMode){const ratio=this.adaptive.observe(dtWall);if(ratio!==null){this.pixelRatio=ratio;this.resize()}}
     const profileStart=performance.now(); this.profiler?.begin()
     this.renderer.info.reset()
+    this.guide?.update(player.x, player.y, Math.hypot(player.vx, player.vy))
     if (this.scenery) {
       this.scenery.root.visible = true
       this.scenery.decorativeRoot.visible = !this.performanceMode
@@ -1116,6 +1139,7 @@ export class Renderer {
     const ratioChanged = quality.pixelRatio !== this.pixelRatio
     const shadowChanged = quality.shadowMapSize !== this.sun.shadow.mapSize.width
     this.performanceMode = s.performanceMode
+    this.renderer.toneMappingExposure = EXPOSURE * (s.performanceMode ? PERFORMANCE_EXPOSURE_TRIM : 1)
     this.adaptive=new AdaptivePixelRatio(viewportPixelRatio(this.canvas.clientWidth||window.innerWidth,this.canvas.clientHeight||window.innerHeight,quality.pixelRatio))
     this.pixelRatio = this.adaptive.value
     if (shadowChanged) {

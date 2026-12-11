@@ -134,8 +134,8 @@ const CompositeShader = {
       vec3 broadcast = vec3(mix(sharpY, softY, 0.15)) + (softColour - vec3(softY)) * 0.94;
       col = mix(col, broadcast, live * 0.8);
 
-      // Gentle filmic shoulder: lifts mids, rolls off highlights.
-      col = col * (1.0 + 0.12 * col) / (1.0 + 0.12);
+      // The filmic shoulder that used to sit here is now part of the tone
+      // curve (grade.ts), so Performance Mode gets it without this pass.
 
       float lum = dot(col, vec3(0.299, 0.587, 0.114));
 

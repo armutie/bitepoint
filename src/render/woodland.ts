@@ -65,7 +65,10 @@ export interface WoodlandTree { x: number; y: number; kind: number; height: numb
  * a second field for hedgerow tree lines (a line where the field crosses one
  * value winds like a real boundary), and a sparse scatter of copses.
  */
-export function planWoodland(track: Track, terrain: Pick<Terrain, 'heightAndDist' | 'river'>): WoodlandTree[] {
+export function planWoodland(
+  track: Track, terrain: Pick<Terrain, 'heightAndDist' | 'river'>,
+  clearings: readonly { x: number; y: number; r: number }[] = [],
+): WoodlandTree[] {
   const woods = makeNoise(track.seed ^ 0x6f0e57)
   const lines = makeNoise(track.seed ^ 0x11e5)
   const detail = makeNoise(track.seed ^ 0x2a7c)
@@ -120,6 +123,7 @@ export function planWoodland(track: Track, terrain: Pick<Terrain, 'heightAndDist
         const inCopse = copseField(x, y) > copse
         if (!inWood && !inLine && !inCopse) continue
         if (nearRiver(x, y)) continue
+        if (clearings.some((c) => (c.x - x) ** 2 + (c.y - y) ** 2 < c.r * c.r)) continue
         // Thin the edge of a wood so its boundary is ragged, not a stencil.
         if (inWood && !inLine && wood < woodLimit && random() < 0.6) continue
         const r = random()
@@ -243,12 +247,14 @@ const GREENS: [number, number, number][][] = [
   [[0.22, 0.42, 0.34], [0.20, 0.38, 0.32], [0.24, 0.46, 0.33]],
 ]
 
-export function* buildWoodlandSteps(track: Track, terrain: Terrain): Generator<void, { root: THREE.Group; count: number; dispose(): void }> {
+export function* buildWoodlandSteps(
+  track: Track, terrain: Terrain, clearings: readonly { x: number; y: number; r: number }[] = [],
+): Generator<void, { root: THREE.Group; count: number; dispose(): void }> {
   const disposables: Disposable[] = []
   const root = new THREE.Group()
   root.name = 'woodland'
   const off = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('woods') === 'off'
-  const trees = off ? [] : planWoodland(track, terrain)
+  const trees = off ? [] : planWoodland(track, terrain, clearings)
   yield
   const prototypes = [
     lobedTree(101, 7, 3.4, 2.6, 11),

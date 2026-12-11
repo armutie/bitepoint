@@ -28,6 +28,7 @@ import { PALETTE } from './palette'
 import type { Terrain } from './terrain'
 import { buildDriverEnvironmentSteps } from './driverEnvironment'
 import { buildWoodlandSteps } from './woodland'
+import { buildSettlementSteps, planSettlements, settlementClearings } from './settlements'
 import { buildMainStraightSteps } from './mainStraight'
 import { buildSilverstoneVenueSteps } from './silverstoneVenue'
 
@@ -261,8 +262,14 @@ export function* buildScenerySteps(track: Track, terrain: Terrain): Generator<vo
   const driverEnvironment = yield* buildDriverEnvironmentSteps(track, terrain)
   decorativeRoot.add(driverEnvironment.root)
   disposables.push(driverEnvironment)
+  // Farms, hamlets and the odd industrial estate. On the always-shown layer:
+  // a few thousand triangles, and most of what performance mode has out there.
+  const settlementPlan = planSettlements(track, terrain)
+  const settlements = yield* buildSettlementSteps(track, terrain, settlementPlan)
+  root.add(settlements.root)
+  disposables.push(settlements)
   // The countryside past the hero trees: woods, tree lines and copses.
-  const woodland = yield* buildWoodlandSteps(track, terrain)
+  const woodland = yield* buildWoodlandSteps(track, terrain, settlementClearings(settlementPlan))
   decorativeRoot.add(woodland.root)
   disposables.push(woodland)
 
