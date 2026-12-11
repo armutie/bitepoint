@@ -27,6 +27,7 @@ import { bakedToLine, loadBakedLine } from './core/bakedLines'
 import { beginQualifyingLap, eventKey, QualifyingIntro, qualifyOpponents, qualifyingGrid, RaceEvent } from './core/qualifying'
 import { atCommitment, lineFromOffsets, type RacingLine } from './core/racingLine'
 import { loadGuideLine, type GuidePath } from './core/guideLine'
+import { installCornerMarks } from './dev/cornerMarks'
 import { LineFollower, referenceLapDetail } from './core/referenceDriver'
 import {
   difficultyByName, MAX_OPPONENTS, MAX_RACE_LAPS, RaceSession,
@@ -385,6 +386,11 @@ async function boot(): Promise<void> {
   let ghost: { car: { s: CarState }; finished: boolean; step: () => void } | null = null
   let ghostRecord: LapRecord | null = null
   let current: Selection = selection
+  installCornerMarks(() => {
+    if (!sim) return null
+    const s = sim.car.s
+    return { trackId: current.trackId, s: sim.track.project(s.x, s.y).s, x: s.x, y: s.y, speed: Math.hypot(s.vx, s.vy) * 3.6 }
+  })
   let prevState: CarState | null = null
   let opponentPrev: CarState[] = []
   /** The ghost's state before its last fixed step — it interpolates for the
