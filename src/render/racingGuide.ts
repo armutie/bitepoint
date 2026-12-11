@@ -240,8 +240,9 @@ export class RacingGuide {
     this.shown = new Float32Array(this.tiles.length)
     this.heights = Float32Array.from(this.tiles, (t) => height(t.x, t.y))
     this.ref = referenceZones(this.tiles, brake, coast)
-    // Long along the line (local +x after the yaw).
-    const geometry = new THREE.BoxGeometry(2.2, 0.03, 0.95)
+    // Short along the line (local +x after the yaw), wide across it, like
+    // rungs: they read as a line at a distance without filling the road.
+    const geometry = new THREE.BoxGeometry(0.8, 0.03, 1.7)
     this.alpha = new THREE.InstancedBufferAttribute(new Float32Array(WINDOW), 1)
     geometry.setAttribute('aAlpha', this.alpha)
     const material = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })
@@ -295,7 +296,10 @@ export class RacingGuide {
       // Fades away over the last 14 m as the car runs onto it, and in at the far end.
       const near = THREE.MathUtils.smoothstep(ahead, -1, 14)
       const far = THREE.MathUtils.smoothstep(SHOW - ahead, 0, 50)
-      this.alpha.setX(k, near * far * (0.13 + 0.62 * cue))
+      // On the green, every other tile (8 m apart); a zone fills in the
+      // tiles between as its colour comes up, so braking reads denser.
+      const fill = i % 2 === 0 ? 1 : THREE.MathUtils.smoothstep(cue, 0.05, 0.5)
+      this.alpha.setX(k, near * far * fill * (0.13 + 0.62 * cue))
     }
     this.mesh.count = WINDOW
     this.mesh.instanceMatrix.needsUpdate = true
